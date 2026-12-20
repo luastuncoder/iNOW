@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Reflection;
 using System.Threading;
@@ -212,26 +213,95 @@ namespace SalsaNOW
 
         static async Task Startup()
         {
-            try
+            Exception lastManifestError = null;
+            const string directoryManifestUrl = "https://salsanowfiles.work/jsons/directory.json";
+
+            // The CDN occasionally fails DNS resolution in cloud sessions. Retry briefly, but do not
+            // make app startup depend on that host: an existing persistent data directory is safer
+            // than terminating iNOW before its local setup can run.
+            for (int attempt = 1; attempt <= 3 && string.IsNullOrWhiteSpace(globalDirectory); attempt++)
             {
-                using (var wc = new WebClient())
+                try
                 {
-                    var dir = JsonConvert.DeserializeObject<System.Collections.Generic.List<SavePath>>(await wc.DownloadStringTaskAsync("https://salsanowfiles.work/jsons/directory.json"))[0];
-                    globalDirectory = dir.directoryCreate;
-                    Directory.CreateDirectory(globalDirectory);
-                    
-                    // Initialize Logger here so it knows the global directory path
-                    SalsaLogger.Initialize(globalDirectory);
-                    SteamDetach.LogDisarmResult();
-                    SalsaLogger.Info($"Main directory created {globalDirectory}");
+                    using (var wc = new WebClient())
+                    {
+                        string json = await wc.DownloadStringTaskAsync(new Uri(directoryManifestUrl));
+                        var entries = JsonConvert.DeserializeObject<System.Collections.Generic.List<SavePath>>(json);
+                        SavePath entry = entries == null ? null : entries.FirstOrDefault();
+                        if (entry == null || string.IsNullOrWhiteSpace(entry.directoryCreate) || !Path.IsPathRooted(entry.directoryCreate))
+                            throw new InvalidDataException("The directory manifest did not contain a valid absolute data path.");
+
+                        string manifestDirectory = Path.GetFullPath(entry.directoryCreate);
+                        Directory.CreateDirectory(manifestDirectory);
+                        globalDirectory = manifestDirectory;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lastManifestError = ex;
+                    if (attempt < 3) await Task.Delay(TimeSpan.FromSeconds(attempt));
                 }
             }
-            // Upload Crashlogs to paste.rs and show the user a link to forward to the Devs
-            catch (Exception ex) 
-            { 
-                SalsaLogger.UploadLogAndShowError(ex.Message);
-                Environment.Exit(0);
+
+            bool usedFallback = string.IsNullOrWhiteSpace(globalDirectory);
+            if (usedFallback)
+            {
+                globalDirectory = ResolveFallbackGlobalDirectory();
+                Directory.CreateDirectory(globalDirectory);
             }
+
+            SalsaLogger.Initialize(globalDirectory);
+            if (usedFallback)
+                SalsaLogger.Warn("Could not load the remote data-directory manifest after 3 attempts; using fallback path " + globalDirectory + ". " + (lastManifestError == null ? "" : lastManifestError.Message));
+            else
+                SalsaLogger.Info("Loaded the persistent data-directory path from the remote manifest.");
+
+            SteamDetach.LogDisarmResult();
+            SalsaLogger.Info("Main directory created " + globalDirectory);
+        }
+
+        private static string ResolveFallbackGlobalDirectory()
+        {
+            const string persistentDrive = @"I:\";
+            string[] preferredNames = { "iNOW", "SalsaNOW", "ZNOW", "SalsaNOWFiles" };
+
+            if (Directory.Exists(persistentDrive))
+            {
+                // Prefer any existing iNOW/SalsaNOW location that already contains persisted state.
+                foreach (string name in preferredNames)
+                {
+                    string candidate = Path.Combine(persistentDrive, name);
+                    if (HasExistingPersistentState(candidate)) return candidate;
+                }
+
+                // The manifest may have chosen a custom folder name; reuse it if its data markers exist.
+                try
+                {
+                    foreach (string candidate in Directory.GetDirectories(persistentDrive))
+                        if (HasExistingPersistentState(candidate)) return candidate;
+                }
+                catch { }
+
+                // I: is documented by this environment as the persistent drive.
+                foreach (string name in preferredNames)
+                {
+                    string candidate = Path.Combine(persistentDrive, name);
+                    if (Directory.Exists(candidate)) return candidate;
+                }
+                return Path.Combine(persistentDrive, "iNOW");
+            }
+
+            // Local fallback lets startup continue outside GFN; unlike I:, this may not survive a reset.
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iNOW");
+        }
+
+        private static bool HasExistingPersistentState(string directory)
+        {
+            return Directory.Exists(Path.Combine(directory, "Game Saves")) ||
+                   Directory.Exists(Path.Combine(directory, "Browser Data")) ||
+                   Directory.Exists(Path.Combine(directory, "RegistryBackups")) ||
+                   File.Exists(Path.Combine(directory, "SalsaNOW.log")) ||
+                   File.Exists(Path.Combine(directory, "iNOW.log"));
         }
     }
 }
