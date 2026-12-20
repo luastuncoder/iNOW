@@ -28,6 +28,7 @@ namespace SalsaNOW
         private static string currentPath = Directory.GetCurrentDirectory();
         private static readonly CancellationTokenSource cts = new CancellationTokenSource();
         private static string customAppsJsonPath = null;
+        private static bool earlyFallbackSelected;
 
         [STAThread]
         static async Task Main(string[] args)
@@ -107,12 +108,19 @@ namespace SalsaNOW
                 await Task.Delay(3000); Environment.Exit(0);
             }
 
-            await Startup();
+            // Choose the persistent data root without waiting on the old SalsaNOW directory
+            // manifest, then start ZNOW before iNOW performs any of its customizations.
+            globalDirectory = ResolveFallbackGlobalDirectory();
+            Directory.CreateDirectory(globalDirectory);
+            SalsaLogger.Initialize(globalDirectory);
+            earlyFallbackSelected = true;
+            SalsaLogger.Info("Selected the persistent data directory before ZNOW startup: " + globalDirectory);
 
-            // ZNOWUpdater is the startup path shown in example.mp4: it updates and launches the
-            // upstream ZNOW.exe. Keep iNOW's persistence/customization work, but don't start a
-            // second copy of the upstream app-install/Steam flow when the updater is available.
-            bool znowUpdaterStarted = TryStartZnowUpdater();
+            bool znowUpdaterStarted = await TryStartZnowUpdaterAndWaitAsync();
+
+            // Keep iNOW's persistence/customization work, but don't start a second copy of
+            // ZNOW's app-install/Steam flow when its updater is available.
+            await Startup();
 
             // Overlay stays loaded. Drop its process hooks before anything else is started.
             SteamDetach.DisarmOverlay();
@@ -227,7 +235,7 @@ namespace SalsaNOW
             }
         }
 
-        private static bool TryStartZnowUpdater()
+        private static async Task<bool> TryStartZnowUpdaterAndWaitAsync()
         {
             const string resourceName = "SalsaNOW.ZNOWUpdater.exe";
             string updaterDirectory = Path.Combine(globalDirectory, "Updater");
@@ -250,20 +258,74 @@ namespace SalsaNOW
                     }
                 }
 
-                Process.Start(new ProcessStartInfo
+                DateTime launchStarted = DateTime.Now;
+                using (Process updater = Process.Start(new ProcessStartInfo
                 {
                     FileName = updaterPath,
                     WorkingDirectory = updaterDirectory,
                     UseShellExecute = false,
                     CreateNoWindow = false
-                });
-                SalsaLogger.Info("Started bundled ZNOWUpdater.exe to update and launch ZNOW.");
-                return true;
+                }))
+                {
+                    if (updater == null)
+                        throw new InvalidOperationException("Windows did not start ZNOWUpdater.exe.");
+
+                    SalsaLogger.Info("Started bundled ZNOWUpdater.exe; waiting for the ZNOW process before applying iNOW customizations.");
+                    DateTime deadline = DateTime.UtcNow.AddMinutes(3);
+                    DateTime updaterExitedAt = DateTime.MinValue;
+                    while (DateTime.UtcNow < deadline)
+                    {
+                        if (HasZnowProcessStartedSince(launchStarted))
+                        {
+                            SalsaLogger.Info("ZNOW is running; continuing with iNOW customizations.");
+                            return true;
+                        }
+
+                        if (updater.HasExited)
+                        {
+                            if (updaterExitedAt == DateTime.MinValue)
+                                updaterExitedAt = DateTime.UtcNow;
+                            else if (DateTime.UtcNow - updaterExitedAt > TimeSpan.FromSeconds(2))
+                                break;
+                        }
+
+                        await Task.Delay(500);
+                    }
+                }
+
+                SalsaLogger.Warn("ZNOWUpdater exited or timed out before ZNOW started; falling back to iNOW's built-in startup path.");
+                return false;
             }
             catch (Exception ex)
             {
                 SalsaLogger.Error("Could not start ZNOWUpdater.exe: " + ex.Message);
                 return false;
+            }
+        }
+
+        private static bool HasZnowProcessStartedSince(DateTime launchStarted)
+        {
+            Process[] processes;
+            try { processes = Process.GetProcessesByName("ZNOW"); }
+            catch { return false; }
+
+            try
+            {
+                foreach (Process process in processes)
+                {
+                    try
+                    {
+                        if (!process.HasExited && process.StartTime >= launchStarted.AddSeconds(-2))
+                            return true;
+                    }
+                    catch { }
+                }
+                return false;
+            }
+            finally
+            {
+                foreach (Process process in processes)
+                    process.Dispose();
             }
         }
 
@@ -299,7 +361,7 @@ namespace SalsaNOW
                 }
             }
 
-            bool usedFallback = string.IsNullOrWhiteSpace(globalDirectory);
+            bool usedFallback = earlyFallbackSelected || string.IsNullOrWhiteSpace(globalDirectory);
             if (usedFallback)
             {
                 globalDirectory = ResolveFallbackGlobalDirectory();
@@ -307,7 +369,9 @@ namespace SalsaNOW
             }
 
             SalsaLogger.Initialize(globalDirectory);
-            if (usedFallback)
+            if (earlyFallbackSelected)
+                SalsaLogger.Info("Using the selected persistent fallback path for this session: " + globalDirectory);
+            else if (usedFallback)
                 SalsaLogger.Warn("Could not load the remote data-directory manifest after 3 attempts; using fallback path " + globalDirectory + ". " + (lastManifestError == null ? "" : lastManifestError.Message));
             else
                 SalsaLogger.Info("Loaded the persistent data-directory path from the remote manifest.");
