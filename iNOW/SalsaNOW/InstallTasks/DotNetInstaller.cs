@@ -11,7 +11,7 @@ namespace SalsaNOW
 {
     internal static class DotNetInstaller
     {
-        private static readonly string[] Channels = { "5.0", "6.0", "7.0", "8.0", "9.0", "10.0", "11.0" };
+        private static readonly string[] Channels = { "9.0" };
 
         public static Task StartDotNetInstallAsync(CancellationToken token)
         {
@@ -61,8 +61,7 @@ namespace SalsaNOW
 
                     return new[]
                     {
-                        new RuntimePack(channel, version, "WindowsDesktop", "windowsdesktop-runtime-win-x64.zip", "WindowsDesktop", "windowsdesktop-runtime-{0}-win-x64.zip"),
-                        new RuntimePack(channel, version, "ASP.NET", "aspnetcore-runtime-win-x64.zip", "aspnetcore/Runtime", "aspnetcore-runtime-{0}-win-x64.zip")
+                        new RuntimePack(channel, version, "WindowsDesktop", "windowsdesktop-runtime-win-x64.zip", "WindowsDesktop", "windowsdesktop-runtime-{0}-win-x64.zip")
                     };
                 }))).SelectMany(pack => pack).ToArray();
 
@@ -324,8 +323,7 @@ namespace SalsaNOW
         private static bool IsDotnetVersionInstalled(string version, string installDir)
         {
             return HasSharedFramework(installDir, "Microsoft.NETCore.App", version)
-                && HasSharedFramework(installDir, "Microsoft.WindowsDesktop.App", version)
-                && HasSharedFramework(installDir, "Microsoft.AspNetCore.App", version);
+                && HasSharedFramework(installDir, "Microsoft.WindowsDesktop.App", version);
         }
 
         private static bool HasSharedFramework(string installDir, string framework, string version)

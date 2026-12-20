@@ -130,61 +130,56 @@ namespace SalsaNOW
 
             _ = Task.Run(() => BackgroundTasks.EnvironmentSetup());
 
-            // Apply registry changes and backup desktop registry
-            _ = AutoPersist.BackupDesktopRegistry(cts.Token, globalDirectory);
-            _ = AutoPersist.ApplyCustomRegistryFiles(globalDirectory);
-            await AutoPersist.SetupGameSavesAsync(globalDirectory);
-            await BrowserPersistence.SetupAsync(globalDirectory);
+            // Apply iNOW-specific work only after ZNOW has been observed running, but isolate
+            // potentially slow downloads, profile copies, and OAuth prompts so the customization
+            // process never holds the session at a blank/idle screen.
+            _ = StartBackgroundStep("Registry backup", () => AutoPersist.BackupDesktopRegistry(cts.Token, globalDirectory));
+            _ = StartBackgroundStep("Custom registry files", () => AutoPersist.ApplyCustomRegistryFiles(globalDirectory));
+            Task gameSavePersistence = StartBackgroundStep("Game-save persistence", () => AutoPersist.SetupGameSavesAsync(globalDirectory));
+            Task browserPersistence = StartBackgroundStep("Browser persistence", () => BrowserPersistence.SetupAsync(globalDirectory));
+            _ = StartBackgroundStep("Google Drive backup", async () =>
+            {
+                await Task.WhenAll(gameSavePersistence, browserPersistence);
+                try { await DriveBackupService.StartAsync(globalDirectory); }
+                catch (OperationCanceledException) { SalsaLogger.Info("Google Drive persistence was skipped for this session."); }
+                catch (Exception ex) { SalsaLogger.Error("Google Drive persistence could not start: " + ex.Message); }
+            });
 
-            // Authenticate and restore cloud state before installing/launching apps that may use these profiles.
-            // Credentials are supplied by the user; the OAuth token cache is session-temporary only.
-            try
-            {
-                await DriveBackupService.StartAsync(globalDirectory);
-            }
-            catch (OperationCanceledException)
-            {
-                SalsaLogger.Info("Google Drive persistence was skipped for this session.");
-            }
-            catch (Exception ex)
-            {
-                SalsaLogger.Error("Google Drive persistence could not start: " + ex.Message);
-            }
-
-            // Fire and forget non-blocking background services
+            // Fire-and-forget session services. Runtime provisioning is limited to Lively's .NET 9
+            // dependency and runs independently; it must not hold up the visible ZNOW session or menu.
             _ = BackgroundTasks.StartShortcutsSavingAsync(globalDirectory, cts.Token);
             _ = BackgroundTasks.StartTerminateGFNExplorerShellAsync(cts.Token);
             _ = BackgroundTasks.StartEacWatcherAsync(cts.Token);
             _ = BackgroundTasks.StartBrickPreventionAsync(cts.Token);
-            // Start runtime installation before Lively; Lively must not race this install and show its
-            // .NET 9 runtime prompt while iNOW is provisioning that runtime.
             Task dotNetInstall = DotNetInstaller.StartDotNetInstallAsync(cts.Token);
+            StartBackgroundStep("Lively wallpaper", async () =>
+            {
+                await dotNetInstall;
+                if (!DotNetInstaller.IsDesktopRuntimeInstalled("9.0"))
+                {
+                    SalsaLogger.Error("Skipping Lively startup because the .NET 9 Desktop Runtime is unavailable.");
+                    return;
+                }
+                await LivelyWallpaperInstaller.InstallAndApplyAsync(globalDirectory);
+            });
             _ = Task.Run(() => NvidiaManager.EnableRTX());
 
-            Task installs = znowUpdaterStarted
-                ? Task.CompletedTask
-                : Task.WhenAll(
+            if (znowUpdaterStarted)
+            {
+                // ZNOW owns the desktop shell, including the SalsaNOW Start menu and its
+                // Shutdown Session action. Do not replace it with iNOW's separate Open-Shell flow.
+                SalsaLogger.Info("Leaving ZNOW's desktop shell and Shutdown Session menu in control.");
+            }
+            else
+            {
+                await Task.WhenAll(
                     DesktopInstaller.DesktopInstallAsync(globalDirectory),
                     AppInstaller.AppsInstallAsync(globalDirectory, customAppsJsonPath),
                     AppInstaller.AppsInstallSilentAsync(globalDirectory),
                     StartSteamAsync(globalDirectory));
-
-            await installs;
-            await dotNetInstall;
-            if (DotNetInstaller.IsDesktopRuntimeInstalled("9.0"))
-            {
-                _ = Task.Run(async () =>
-                {
-                    try { await LivelyWallpaperInstaller.InstallAndApplyAsync(globalDirectory); }
-                    catch (Exception ex) { SalsaLogger.Error("Lively wallpaper setup failed: " + ex.Message); }
-                });
+                await FinalBackgroundTasks.FinalTasks(globalDirectory, cts.Token);
+                await JumpIntoAction.StartAsync();
             }
-            else
-            {
-                SalsaLogger.Error("Skipping Lively startup because the .NET 9 Desktop Runtime is unavailable; this avoids an interactive runtime prompt.");
-            }
-            await FinalBackgroundTasks.FinalTasks(globalDirectory, cts.Token);
-            await JumpIntoAction.StartAsync();
 
             try { await Task.Delay(Timeout.Infinite, cts.Token); } catch (TaskCanceledException) { }
         }
@@ -233,6 +228,23 @@ namespace SalsaNOW
             {
                 return true; // can't check: run normally rather than never starting
             }
+        }
+
+        private static Task StartBackgroundStep(string name, Func<Task> action)
+        {
+            return Task.Run(async () =>
+            {
+                try
+                {
+                    SalsaLogger.Info("Starting iNOW customization: " + name + ".");
+                    await action();
+                    SalsaLogger.Info("iNOW customization finished: " + name + ".");
+                }
+                catch (Exception ex)
+                {
+                    SalsaLogger.Error("iNOW customization failed (" + name + "): " + ex.Message);
+                }
+            });
         }
 
         private static async Task<bool> TryStartZnowUpdaterAndWaitAsync()
