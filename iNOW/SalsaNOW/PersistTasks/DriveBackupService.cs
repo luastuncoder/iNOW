@@ -111,7 +111,7 @@ namespace SalsaNOW
                 Path.Combine(globalDirectory, "DriveAuth", "credentials.json"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "credentials.json")
             };
-            return candidates.FirstOrDefault(File.Exists);
+            return candidates.FirstOrDefault(System.IO.File.Exists);
         }
 
         private static async Task<string> GetOrCreateBackupFolderAsync(DriveService drive)
@@ -438,7 +438,7 @@ namespace SalsaNOW
         {
             string result = null;
             using (var form = new Form())
-            using (var label = new Label())
+            using (var label = new System.Windows.Forms.Label())
             using (var input = new TextBox())
             using (var ok = new Button())
             using (var cancel = new Button())
