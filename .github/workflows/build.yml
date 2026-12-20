@@ -27,6 +27,9 @@ jobs:
       - name: Restore NuGet packages
         run: nuget restore iNOW/SalsaNOW.sln -NonInteractive
 
+      - name: Ensure Google Drive API assembly is installed
+        run: nuget install Google.Apis.Drive.v3 -Version 1.68.0.3627 -OutputDirectory iNOW/packages -NonInteractive
+
       - name: Build Release
         run: msbuild iNOW/SalsaNOW.sln /m /p:Configuration=Release '/p:Platform=Any CPU' /verbosity:minimal
 
