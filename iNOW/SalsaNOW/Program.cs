@@ -40,9 +40,9 @@ namespace SalsaNOW
             SteamDetach.RemoveSteamEnvironments();
             if (await BackupsApp.HandleCommandLineAsync(args)) return;
 
-            string salsaNowTitle = "iNOW V" + CurrentVersion();
+            string iNowTitle = "iNOW customizations for ZNOW V" + CurrentVersion();
 
-            Console.Title = salsaNowTitle;
+            Console.Title = iNowTitle;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -52,8 +52,8 @@ namespace SalsaNOW
                 }
             }
 
-            Console.WriteLine(salsaNowTitle);
-            Console.WriteLine("IF YOU HAVE PAID FOR SALSANOW ACCESS THEN IT MEANS YOU GOT SCAMMED AND SHOULD DEMAND YOUR MONEY BACK IMMEDIATELY.");
+            Console.WriteLine(iNowTitle);
+            Console.WriteLine("ZNOW provides the session startup; iNOW applies its extra persistence and customization tasks after ZNOW starts.");
             Console.WriteLine("");
 
             if (!Directory.Exists(@"C:\Asgard"))
@@ -305,8 +305,8 @@ namespace SalsaNOW
                     }
                 }
 
-                SalsaLogger.Warn("ZNOWUpdater exited or timed out before ZNOW started; falling back to iNOW's built-in startup path.");
-                return false;
+                SalsaLogger.Warn("ZNOWUpdater started, but iNOW could not confirm a ZNOW process before its wait ended. Keeping ZNOW as the sole startup owner to avoid launching a duplicate SalsaNOW session.");
+                return true;
             }
             catch (Exception ex)
             {
