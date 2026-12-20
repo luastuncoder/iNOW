@@ -109,6 +109,11 @@ namespace SalsaNOW
 
             await Startup();
 
+            // ZNOWUpdater is the startup path shown in example.mp4: it updates and launches the
+            // upstream ZNOW.exe. Keep iNOW's persistence/customization work, but don't start a
+            // second copy of the upstream app-install/Steam flow when the updater is available.
+            bool znowUpdaterStarted = TryStartZnowUpdater();
+
             // Overlay stays loaded. Drop its process hooks before anything else is started.
             SteamDetach.DisarmOverlay();
 
@@ -148,12 +153,13 @@ namespace SalsaNOW
             Task dotNetInstall = DotNetInstaller.StartDotNetInstallAsync(cts.Token);
             _ = Task.Run(() => NvidiaManager.EnableRTX());
 
-            Task installs = Task.WhenAll(
-                DesktopInstaller.DesktopInstallAsync(globalDirectory),
-                AppInstaller.AppsInstallAsync(globalDirectory, customAppsJsonPath),
-                AppInstaller.AppsInstallSilentAsync(globalDirectory),
-                StartSteamAsync(globalDirectory)
-            );
+            Task installs = znowUpdaterStarted
+                ? Task.CompletedTask
+                : Task.WhenAll(
+                    DesktopInstaller.DesktopInstallAsync(globalDirectory),
+                    AppInstaller.AppsInstallAsync(globalDirectory, customAppsJsonPath),
+                    AppInstaller.AppsInstallSilentAsync(globalDirectory),
+                    StartSteamAsync(globalDirectory));
 
             await installs;
             await dotNetInstall;
@@ -218,6 +224,46 @@ namespace SalsaNOW
             catch
             {
                 return true; // can't check: run normally rather than never starting
+            }
+        }
+
+        private static bool TryStartZnowUpdater()
+        {
+            const string resourceName = "SalsaNOW.ZNOWUpdater.exe";
+            string updaterDirectory = Path.Combine(globalDirectory, "Updater");
+            string updaterPath = Path.Combine(updaterDirectory, "ZNOWUpdater.exe");
+
+            try
+            {
+                Directory.CreateDirectory(updaterDirectory);
+                using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
+                {
+                    if (resource == null)
+                        throw new FileNotFoundException("The bundled ZNOWUpdater resource is missing.");
+
+                    bool needsWrite = !File.Exists(updaterPath) || new FileInfo(updaterPath).Length != resource.Length;
+                    if (needsWrite)
+                    {
+                        resource.Position = 0;
+                        using (var output = new FileStream(updaterPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                            resource.CopyTo(output);
+                    }
+                }
+
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = updaterPath,
+                    WorkingDirectory = updaterDirectory,
+                    UseShellExecute = false,
+                    CreateNoWindow = false
+                });
+                SalsaLogger.Info("Started bundled ZNOWUpdater.exe to update and launch ZNOW.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SalsaLogger.Error("Could not start ZNOWUpdater.exe: " + ex.Message);
+                return false;
             }
         }
 
