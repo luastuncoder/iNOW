@@ -17,8 +17,14 @@ on:
         type: string
         required: false
         default: iNOW-windows-2026.12.20
+      artifact_run_id:
+        description: Successful build run ID to publish as the raw executable
+        type: string
+        required: false
+        default: "50649170268"
 
 permissions:
+  actions: read
   contents: write
 
 defaults:
@@ -65,14 +71,41 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Download exact successful build artifact for release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        uses: actions/download-artifact@v4
+        with:
+          name: iNOW-Windows-Release
+          path: published_payload
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.artifact_run_id }}
+
+      - name: Verify raw executable
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'published_payload/iNOW.exe')) {
+            Get-ChildItem -Recurse published_payload | Format-Table FullName, Length
+            throw 'The selected successful build artifact does not contain iNOW.exe at its root.'
+          }
+          Get-FileHash 'published_payload/iNOW.exe' -Algorithm SHA256 | Format-List
+
       - name: Publish raw executable as a GitHub release
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: pwsh
         run: |
-          gh release create $env:RELEASE_TAG 'iNOW/SalsaNOW/bin/Release/iNOW.exe' `
-            --repo $env:GITHUB_REPOSITORY `
-            --target $env:GITHUB_SHA `
-            --title "iNOW Windows build $env:RELEASE_TAG" `
-            --notes "Raw iNOW.exe from successful Windows Release build on commit $env:GITHUB_SHA."
+          gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY `
+              --target $env:GITHUB_SHA `
+              --title "iNOW Windows build $env:RELEASE_TAG" `
+              --notes 'Raw iNOW.exe from the selected successful Windows Release artifact.'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the GitHub release.' }
+          }
+          gh release upload $env:RELEASE_TAG 'published_payload/iNOW.exe' `
+            --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Could not upload the raw executable to the GitHub release.' }
