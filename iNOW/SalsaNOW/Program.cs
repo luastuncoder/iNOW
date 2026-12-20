@@ -114,11 +114,6 @@ namespace SalsaNOW
 
             // Load configuration once to share settings across modules
             SalsaSettings.Load();
-            _ = Task.Run(async () =>
-            {
-                try { await LivelyWallpaperInstaller.InstallAndApplyAsync(globalDirectory); }
-                catch (Exception ex) { SalsaLogger.Error("Lively wallpaper setup failed: " + ex.Message); }
-            });
 
             _ = Task.Run(() => BackgroundTasks.EnvironmentSetup());
 
@@ -148,7 +143,9 @@ namespace SalsaNOW
             _ = BackgroundTasks.StartTerminateGFNExplorerShellAsync(cts.Token);
             _ = BackgroundTasks.StartEacWatcherAsync(cts.Token);
             _ = BackgroundTasks.StartBrickPreventionAsync(cts.Token);
-            _ = DotNetInstaller.StartDotNetInstallAsync(cts.Token);
+            // Start runtime installation before Lively; Lively must not race this install and show its
+            // .NET 9 runtime prompt while iNOW is provisioning that runtime.
+            Task dotNetInstall = DotNetInstaller.StartDotNetInstallAsync(cts.Token);
             _ = Task.Run(() => NvidiaManager.EnableRTX());
 
             Task installs = Task.WhenAll(
@@ -159,6 +156,19 @@ namespace SalsaNOW
             );
 
             await installs;
+            await dotNetInstall;
+            if (DotNetInstaller.IsDesktopRuntimeInstalled("9.0"))
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await LivelyWallpaperInstaller.InstallAndApplyAsync(globalDirectory); }
+                    catch (Exception ex) { SalsaLogger.Error("Lively wallpaper setup failed: " + ex.Message); }
+                });
+            }
+            else
+            {
+                SalsaLogger.Error("Skipping Lively startup because the .NET 9 Desktop Runtime is unavailable; this avoids an interactive runtime prompt.");
+            }
             await FinalBackgroundTasks.FinalTasks(globalDirectory, cts.Token);
             await JumpIntoAction.StartAsync();
 

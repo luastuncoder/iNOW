@@ -18,6 +18,16 @@ namespace SalsaNOW
             return Task.Run(() => RunAsync(token), token);
         }
 
+        public static bool IsDesktopRuntimeInstalled(string channel)
+        {
+            string installDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Microsoft",
+                "dotnet");
+            return HasSharedFramework(installDir, "Microsoft.NETCore.App", channel)
+                && HasSharedFramework(installDir, "Microsoft.WindowsDesktop.App", channel);
+        }
+
         private static async Task RunAsync(CancellationToken token)
         {
             SalsaLogger.Info("Starting .NET runtime install...");
