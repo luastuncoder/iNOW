@@ -6,9 +6,20 @@ on:
       - "**"
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish the built raw iNOW.exe as a GitHub release
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: GitHub release tag (used only when publishing)
+        type: string
+        required: false
+        default: iNOW-windows-2026.12.20
 
 permissions:
-  contents: read
+  contents: write
 
 defaults:
   run:
@@ -53,3 +64,15 @@ jobs:
           path: iNOW/SalsaNOW/bin/Release/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish raw executable as a GitHub release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          gh release create $env:RELEASE_TAG 'iNOW/SalsaNOW/bin/Release/iNOW.exe' `
+            --repo $env:GITHUB_REPOSITORY `
+            --target $env:GITHUB_SHA `
+            --title "iNOW Windows build $env:RELEASE_TAG" `
+            --notes "Raw iNOW.exe from successful Windows Release build on commit $env:GITHUB_SHA."
