@@ -1,0 +1,51 @@
+name: Publish iNOW release
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: Successful Windows build run ID to publish
+        required: true
+        default: "50649170268"
+      tag_name:
+        description: GitHub release tag
+        required: true
+        default: "iNOW-windows-2026.12.20"
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    steps:
+      - name: Download successful Windows build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: iNOW-Windows-Release
+          path: release_payload
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.artifact_run_id }}
+
+      - name: Verify raw executable
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'release_payload/iNOW.exe')) {
+            Get-ChildItem -Recurse release_payload | Format-Table FullName, Length
+            throw 'The downloaded build artifact does not contain iNOW.exe at its root.'
+          }
+          Get-Item 'release_payload/iNOW.exe' | Format-List FullName, Length
+
+      - name: Create release and upload raw executable
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ inputs.tag_name }}
+        run: |
+          gh release create $env:TAG_NAME 'release_payload/iNOW.exe' `
+            --repo $env:GITHUB_REPOSITORY `
+            --target 338f1872ba9770ded3f743c5bc4ea474c94207fb `
+            --title "iNOW Windows build $env:TAG_NAME" `
+            --notes 'Raw iNOW.exe from successful Windows Release workflow run 50649170268.'
