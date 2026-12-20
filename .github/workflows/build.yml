@@ -28,7 +28,11 @@ jobs:
         run: nuget restore iNOW/SalsaNOW.sln -NonInteractive
 
       - name: Ensure Google Drive API assembly is installed
-        run: nuget install Google.Apis.Drive.v3 -Version 1.68.0.3627 -OutputDirectory iNOW/packages -NonInteractive
+        run: |
+          nuget install Google.Apis.Drive.v3 -Version 1.68.0.3627 -OutputDirectory iNOW/packages -NonInteractive
+          $assembly = 'iNOW/packages/Google.Apis.Drive.v3.1.68.0.3627/lib/net462/Google.Apis.Drive.v3.dll'
+          if (-not (Test-Path $assembly)) { throw "Google Drive API assembly not found at $assembly" }
+          Write-Host "Verified assembly: $assembly"
 
       - name: Build Release
         run: msbuild iNOW/SalsaNOW.sln /m /p:Configuration=Release '/p:Platform=Any CPU' /verbosity:minimal
