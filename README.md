@@ -27,7 +27,7 @@ The project targets .NET Framework 4.8 and uses a Visual Studio/MSBuild + NuGet 
 
 ### Unattended Waterfox sync with rclone
 
-The interactive Google OAuth browser flow and passphrase-encrypted Drive archive have been removed. ZNOW remains the owner of core session startup and the SalsaNOW desktop shell; iNOW launches the bundled ZNOW updater before applying its own persistence tasks and does not run its legacy Steam/app/shell startup when the updater launches.
+The interactive Google OAuth browser flow and passphrase-encrypted Drive archive have been removed. ZNOW remains the owner of core session startup and the SalsaNOW desktop shell; iNOW launches the bundled updater, waits for its update/launch routine and transient ZNOW setup descendants to settle, then applies its own persistence tasks. iNOW does not run its legacy Steam/app/shell startup when the updater launches.
 
 Before starting iNOW, configure `RCLONE_CONF_B64` as Base64 of the kiosk's working `rclone.conf`. iNOW writes the decoded file to `%USERPROFILE%\Downloads\rclone\rclone.conf`. If the GitHub Actions secret is empty, the release has no embedded credentials and the kiosk can provide `RCLONE_CONF_B64` at runtime; the build still succeeds. If the secret is configured, Actions injects it into the built executable, so only use this option when distributing that credential inside the binary is acceptable. The service does not prompt for OAuth or a passphrase.
 

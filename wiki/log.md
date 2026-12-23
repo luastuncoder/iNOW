@@ -1,5 +1,9 @@
 # Wiki activity log
 
+## [2026-12-23] update | Add ZNOW startup barrier and automated latest release
+
+Wait for updater completion and transient ZNOW setup descendants before iNOW customization work; move rclone restore/backup and Lively setup after that barrier. Publish each successful push to the active branch as a non-prerelease GitHub Latest release with `iNOW.exe` attached.
+
 ## [2026-12-20] initialize | Start repository wiki
 
 Installed a lightweight persistent wiki schema based on the LLM Wiki pattern: content-oriented index, append-only chronological log, focused topic pages, and explicit source-safety/lint guidance. Source code remains authoritative.

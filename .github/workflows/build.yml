@@ -88,6 +88,38 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Publish branch build as GitHub Latest
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/arena/640d4f46-inow' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: inow-${{ github.sha }}
+        shell: pwsh
+        run: |
+          $asset = 'iNOW/SalsaNOW/bin/Release/iNOW.exe'
+          if (-not (Test-Path $asset)) { throw "Built executable not found: $asset" }
+          gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:RELEASE_TAG $asset `
+              --repo $env:GITHUB_REPOSITORY `
+              --target $env:GITHUB_SHA `
+              --title "iNOW Windows build $env:GITHUB_SHA" `
+              --notes "Automated Windows build from arena/640d4f46-inow at $env:GITHUB_SHA." `
+              --latest
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the latest iNOW release.' }
+          } else {
+            gh release upload $env:RELEASE_TAG $asset --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Could not replace iNOW.exe on the existing release.' }
+            gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY `
+              --title "iNOW Windows build $env:GITHUB_SHA" `
+              --notes "Automated Windows build from arena/640d4f46-inow at $env:GITHUB_SHA." `
+              --latest
+            if ($LASTEXITCODE -ne 0) { throw 'Could not mark the iNOW release as latest.' }
+          }
+          $releaseId = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json databaseId --jq .databaseId
+          if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the published release ID.' }
+          gh api --method PATCH "repos/$env:GITHUB_REPOSITORY/releases/$releaseId" -F prerelease=false -F make_latest=true
+          if ($LASTEXITCODE -ne 0) { throw 'Could not enforce prerelease=false and make_latest=true.' }
+
       - name: Download exact successful build artifact for release
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
         uses: actions/download-artifact@v4

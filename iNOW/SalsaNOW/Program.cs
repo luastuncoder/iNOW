@@ -5,6 +5,8 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
+using System.Collections.Generic;
+using System.Management;
 
 namespace SalsaNOW
 {
@@ -105,6 +107,17 @@ namespace SalsaNOW
 
             // Load configuration once to share settings across modules
             SalsaSettings.Load();
+            // Start all ZNOW-dependent customizations only after TryStartBundledZnowUpdaterAsync has
+            // waited for the updater, its ZNOW launch, and transient setup descendants to settle.
+            _ = Task.Run(() => BackgroundTasks.EnvironmentSetup());
+
+            // Restore Waterfox before browser use. StartAsync returns only after restore completes,
+            // the periodic backup loop is running, and the shutdown hook is registered.
+            try { await RcloneBrowserBackupService.StartAsync(); }
+            catch (Exception ex) { SalsaLogger.Error("rclone browser restore could not start: " + ex.Message); }
+
+            // Lively provisioning is intentionally asynchronous, but begins only after ZNOW setup
+            // and the Waterfox restore/backup lifecycle have been established.
             Task dotNetInstall = DotNetInstaller.StartDotNetInstallAsync(cts.Token);
             _ = Task.Run(async () =>
             {
@@ -120,13 +133,6 @@ namespace SalsaNOW
                 }
                 catch (Exception ex) { SalsaLogger.Error("Lively wallpaper setup failed: " + ex.Message); }
             });
-
-            _ = Task.Run(() => BackgroundTasks.EnvironmentSetup());
-
-            // Restore Waterfox before exposing the desktop to browser use. The service is a no-op
-            // until RCLONE_CONF_B64 is configured; it never opens an OAuth or passphrase prompt.
-            try { await RcloneBrowserBackupService.StartAsync(); }
-            catch (Exception ex) { SalsaLogger.Error("rclone browser restore could not start: " + ex.Message); }
 
             // Apply the remaining iNOW customizations only after ZNOW is running. These are
             // independent of ZNOW's desktop shell; Waterfox is intentionally excluded from the
@@ -240,44 +246,75 @@ namespace SalsaNOW
                     if (updater == null)
                         throw new InvalidOperationException("Windows did not start ZNOWUpdater.exe.");
                     launched = true;
-                    SalsaLogger.Info("Launched ZNOWUpdater.exe before iNOW customization work.");
-
-                    DateTime deadline = DateTime.UtcNow.AddSeconds(30);
-                    while (DateTime.UtcNow < deadline)
-                    {
-                        if (HasRecentZnowProcess(started))
-                        {
-                            SalsaLogger.Info("ZNOW process is running; continuing with iNOW add-ons.");
-                            return true;
-                        }
-                        if (updater.HasExited)
-                        {
-                            await Task.Delay(1500);
-                            if (HasRecentZnowProcess(started))
-                                SalsaLogger.Info("ZNOW process started after its updater exited.");
-                            else
-                                SalsaLogger.Warn("Updater exited without a detectable ZNOW process; not starting a duplicate legacy core.");
-                            return true;
-                        }
-                        await Task.Delay(500);
-                    }
-
-                    SalsaLogger.Warn("ZNOW startup is taking longer than 30 seconds; leaving its updater in control and suppressing the legacy duplicate startup.");
+                    int updaterProcessId = updater.Id;
+                    SalsaLogger.Info("Launched ZNOWUpdater.exe; waiting for its full update/launch routine to exit.");
+                    await Task.Run(() => updater.WaitForExit());
+                    SalsaLogger.Info("ZNOWUpdater.exe exited with code " + updater.ExitCode + "; waiting for ZNOW and transient setup descendants to settle.");
+                    await WaitForZnowSetupToSettleAsync(updaterProcessId, started);
                     return true;
                 }
             }
             catch (Exception ex)
             {
-                SalsaLogger.Error("Could not launch bundled ZNOWUpdater.exe: " + ex.Message);
-                return launched;
+                SalsaLogger.Error("Could not complete the ZNOW startup barrier: " + ex.Message);
+                if (launched) throw; // Fail closed: do not run iNOW customizations after a partial ZNOW launch.
+                return false;
             }
         }
 
-        private static bool HasRecentZnowProcess(DateTime launchedAt)
+        private static async Task WaitForZnowSetupToSettleAsync(int updaterProcessId, DateTime launchedAt)
+        {
+            int znowProcessId = 0;
+            DateTime znowDeadline = DateTime.UtcNow.AddMinutes(5);
+            while (znowProcessId == 0 && DateTime.UtcNow < znowDeadline)
+            {
+                znowProcessId = FindRecentZnowProcessId(launchedAt);
+                if (znowProcessId == 0) await Task.Delay(500);
+            }
+            if (znowProcessId == 0)
+                throw new TimeoutException("ZNOWUpdater exited but no newly launched ZNOW.exe appeared; iNOW will not run customizations.");
+
+            SalsaLogger.Info("Detected ZNOW.exe (PID " + znowProcessId + "); waiting for its temporary setup processes to finish.");
+            var knownDescendants = new HashSet<int> { updaterProcessId, znowProcessId };
+            DateTime quietSince = DateTime.UtcNow;
+            TimeSpan quietWindow = TimeSpan.FromSeconds(8);
+            while (true)
+            {
+                Dictionary<int, ProcessInfo> snapshot = ReadProcessSnapshot();
+                bool activeSetupProcess = false;
+                foreach (ProcessInfo process in snapshot.Values)
+                {
+                    if (knownDescendants.Contains(process.ParentProcessId))
+                        knownDescendants.Add(process.ProcessId);
+                }
+
+                foreach (int processId in knownDescendants)
+                {
+                    if (processId == updaterProcessId || processId == znowProcessId) continue;
+                    ProcessInfo process;
+                    if (snapshot.TryGetValue(processId, out process) && !IsPersistentZnowShellProcess(process.Name))
+                    {
+                        activeSetupProcess = true;
+                        break;
+                    }
+                }
+
+                if (activeSetupProcess)
+                    quietSince = DateTime.UtcNow;
+                else if (DateTime.UtcNow - quietSince >= quietWindow)
+                {
+                    SalsaLogger.Info("No transient ZNOW setup descendants have remained active for eight seconds; starting iNOW customizations.");
+                    return;
+                }
+                await Task.Delay(500);
+            }
+        }
+
+        private static int FindRecentZnowProcessId(DateTime launchedAt)
         {
             Process[] processes;
             try { processes = Process.GetProcessesByName("ZNOW"); }
-            catch { return false; }
+            catch { return 0; }
             try
             {
                 foreach (Process process in processes)
@@ -285,16 +322,51 @@ namespace SalsaNOW
                     try
                     {
                         if (!process.HasExited && process.StartTime >= launchedAt.AddSeconds(-3))
-                            return true;
+                            return process.Id;
                     }
                     catch { }
                 }
-                return false;
+                return 0;
             }
-            finally
+            finally { foreach (Process process in processes) process.Dispose(); }
+        }
+
+        private static bool IsPersistentZnowShellProcess(string name)
+        {
+            return string.Equals(name, "CustomExplorer.exe", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "explorer.exe", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(name, "conhost.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static Dictionary<int, ProcessInfo> ReadProcessSnapshot()
+        {
+            var processes = new Dictionary<int, ProcessInfo>();
+            using (var searcher = new ManagementObjectSearcher("SELECT ProcessId, ParentProcessId, Name FROM Win32_Process"))
+            using (ManagementObjectCollection results = searcher.Get())
             {
-                foreach (Process process in processes) process.Dispose();
+                foreach (ManagementObject row in results)
+                using (row)
+                {
+                    int processId = Convert.ToInt32(row["ProcessId"]);
+                    int parentProcessId = Convert.ToInt32(row["ParentProcessId"]);
+                    string name = Convert.ToString(row["Name"]);
+                    processes[processId] = new ProcessInfo(processId, parentProcessId, name);
+                }
             }
+            return processes;
+        }
+
+        private sealed class ProcessInfo
+        {
+            public ProcessInfo(int processId, int parentProcessId, string name)
+            {
+                ProcessId = processId;
+                ParentProcessId = parentProcessId;
+                Name = name ?? string.Empty;
+            }
+            public int ProcessId { get; private set; }
+            public int ParentProcessId { get; private set; }
+            public string Name { get; private set; }
         }
 
         private static string ResolveFallbackGlobalDirectory()
