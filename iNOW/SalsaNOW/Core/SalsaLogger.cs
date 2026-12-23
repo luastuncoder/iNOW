@@ -9,6 +9,9 @@ namespace SalsaNOW
     internal static class SalsaLogger
     {
         private static string _logFilePath;
+        private static string _desktopDebugLogPath;
+        private static string _tempDebugLogPath;
+        private static readonly object FileLock = new object();
 
         // Initializes the local log file in the global directory
         public static void Initialize(string globalDirectory)
@@ -21,6 +24,14 @@ namespace SalsaNOW
             catch { }
         }
 
+        public static void InitializeDebugLogs()
+        {
+            string desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Desktop");
+            _desktopDebugLogPath = Path.Combine(desktop, "iNOW.log");
+            _tempDebugLogPath = Path.Combine(Path.GetTempPath(), "iNOW.log");
+            AppendDebugLine("iNOW debug log initialized");
+        }
+
         public static void Info(string message) => Write("[+]", message, ConsoleColor.Gray);
         public static void Warn(string message) => Write("[!]", message, ConsoleColor.Yellow);
         public static void Error(string message) => Write("[ERR]", message, ConsoleColor.Red);
@@ -31,15 +42,49 @@ namespace SalsaNOW
         // Outputs formatted messages to the console and appends them to the local log file
         private static void Write(string prefix, string message, ConsoleColor color)
         {
-            var original = Console.ForegroundColor;
-            Console.ForegroundColor = color;
-            Console.WriteLine($"{prefix} {message}");
-            Console.ForegroundColor = original;
-
-            if (!string.IsNullOrEmpty(_logFilePath))
+            try
             {
-                try { File.AppendAllText(_logFilePath, $"[{DateTime.Now:HH:mm:ss}] {prefix} {message}\n"); }
-                catch { } 
+                var original = Console.ForegroundColor;
+                Console.ForegroundColor = color;
+                Console.WriteLine($"{prefix} {message}");
+                Console.ForegroundColor = original;
+            }
+            catch { }
+
+            string line = $"[{DateTime.Now:HH:mm:ss}] {prefix} {message}{Environment.NewLine}";
+            lock (FileLock)
+            {
+                if (!string.IsNullOrEmpty(_logFilePath))
+                {
+                    try { File.AppendAllText(_logFilePath, line); }
+                    catch { }
+                }
+                AppendDebugLineLocked(prefix + " " + message);
+            }
+        }
+
+        private static void AppendDebugLine(string message)
+        {
+            lock (FileLock) AppendDebugLineLocked(message);
+        }
+
+        private static void AppendDebugLineLocked(string message)
+        {
+            string line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {message}{Environment.NewLine}";
+            if (!string.IsNullOrEmpty(_desktopDebugLogPath))
+            {
+                try
+                {
+                    string directory = Path.GetDirectoryName(_desktopDebugLogPath);
+                    if (!Directory.Exists(directory)) Directory.CreateDirectory(directory);
+                    File.AppendAllText(_desktopDebugLogPath, line);
+                }
+                catch { }
+            }
+            if (!string.IsNullOrEmpty(_tempDebugLogPath))
+            {
+                try { File.AppendAllText(_tempDebugLogPath, line); }
+                catch { }
             }
         }
 

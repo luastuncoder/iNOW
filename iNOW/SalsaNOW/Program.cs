@@ -5,10 +5,9 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
-using System.Collections.Generic;
-using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Linq;
 
 namespace SalsaNOW
 {
@@ -73,6 +72,7 @@ namespace SalsaNOW
             globalDirectory = ResolveFallbackGlobalDirectory();
             Directory.CreateDirectory(globalDirectory);
             SalsaLogger.Initialize(globalDirectory);
+            SalsaLogger.InitializeDebugLogs();
             SalsaLogger.Info("Using local persistent data path: " + globalDirectory);
 
             // The only non-ZNOW work before this barrier is environment sanitation needed so ZNOW
@@ -117,7 +117,9 @@ namespace SalsaNOW
                         SalsaLogger.Error("Skipping Lively because the .NET 9 Desktop Runtime could not be installed.");
                         return;
                     }
+                    SalsaLogger.Info("Lively Wallpaper setup started.");
                     await LivelyWallpaperInstaller.InstallAndApplyAsync(globalDirectory);
+                    SalsaLogger.Info("Lively Wallpaper setup completed.");
                 }
                 catch (Exception ex) { SalsaLogger.Error("Lively wallpaper setup failed: " + ex.Message); }
             });
@@ -206,16 +208,14 @@ namespace SalsaNOW
                     File.Move(temporaryPath, updaterPath);
                 }
 
-                DateTime started = DateTime.Now;
                 using (Process updater = StartDetachedUpdater(updaterPath, updaterDirectory))
                 {
                     if (updater == null) throw new InvalidOperationException("Windows did not start ZNOWUpdater.exe.");
                     launched = true;
-                    int updaterProcessId = updater.Id;
-                    SalsaLogger.Info("Started detached ZNOWUpdater.exe; waiting for its complete update/launch routine.");
+                    SalsaLogger.Info("Started detached ZNOWUpdater.exe; waiting for its update/launch routine to exit.");
                     await Task.Run(() => updater.WaitForExit());
-                    SalsaLogger.Info("ZNOWUpdater exited with code " + updater.ExitCode + "; waiting for ZNOW setup descendants.");
-                    await WaitForZnowSetupToSettleAsync(updaterProcessId, started);
+                    SalsaLogger.Info("ZNOWUpdater.exe exited with code " + updater.ExitCode + ".");
+                    await WaitForZnowSetupToSettleAsync();
                     return true;
                 }
             }
@@ -290,93 +290,43 @@ namespace SalsaNOW
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
 
-        private static async Task WaitForZnowSetupToSettleAsync(int updaterProcessId, DateTime launchedAt)
+        private static async Task WaitForZnowSetupToSettleAsync()
         {
-            int znowProcessId = 0;
-            DateTime znowDeadline = DateTime.UtcNow.AddMinutes(5);
-            while (znowProcessId == 0 && DateTime.UtcNow < znowDeadline)
+            // These are expected long-lived ZNOW/session processes, never transient setup blockers:
+            // ZNOW.exe, conhost.exe, ToggleDesktop.exe, steam.exe, CtrlF4.exe, upc.exe,
+            // CtrlTab.exe, WindowsMenuToggle.exe, and StartMenu.exe.
+            DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+            bool ready = false;
+            while (DateTime.UtcNow < deadline)
             {
-                znowProcessId = FindRecentZnowProcessId(launchedAt);
-                if (znowProcessId == 0) await Task.Delay(500);
-            }
-            if (znowProcessId == 0)
-                throw new TimeoutException("ZNOWUpdater exited but no new ZNOW.exe appeared; iNOW will not run customizations.");
-
-            SalsaLogger.Info("Detected ZNOW.exe PID " + znowProcessId + "; waiting for temporary setup descendants.");
-            var knownDescendants = new HashSet<int> { updaterProcessId, znowProcessId };
-            DateTime quietSince = DateTime.UtcNow;
-            TimeSpan quietWindow = TimeSpan.FromSeconds(8);
-            while (true)
-            {
-                Dictionary<int, ProcessInfo> snapshot = ReadProcessSnapshot();
-                foreach (ProcessInfo process in snapshot.Values)
-                    if (knownDescendants.Contains(process.ParentProcessId)) knownDescendants.Add(process.ProcessId);
-
-                bool activeSetupProcess = false;
-                foreach (int processId in knownDescendants)
+                if (RcloneBrowserBackupService.IsWaterfoxInstalled() &&
+                    IsProcessRunning("StartMenu") && IsProcessRunning("ToggleDesktop"))
                 {
-                    if (processId == updaterProcessId || processId == znowProcessId) continue;
-                    ProcessInfo process;
-                    if (snapshot.TryGetValue(processId, out process) && !IsPersistentZnowShellProcess(process.Name))
-                    {
-                        activeSetupProcess = true;
-                        break;
-                    }
+                    ready = true;
+                    break;
                 }
 
-                if (activeSetupProcess) quietSince = DateTime.UtcNow;
-                else if (DateTime.UtcNow - quietSince >= quietWindow)
-                {
-                    SalsaLogger.Info("No transient ZNOW setup descendants active for eight seconds; starting iNOW customizations.");
-                    return;
-                }
-                await Task.Delay(500);
+                TimeSpan remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero) break;
+                await Task.Delay(remaining < TimeSpan.FromSeconds(2) ? remaining : TimeSpan.FromSeconds(2));
             }
+
+            if (ready)
+                SalsaLogger.Info("ZNOW barrier exit reason: ready (Waterfox.exe exists; StartMenu.exe and ToggleDesktop.exe are running).");
+            else
+                SalsaLogger.Warn("ZNOW barrier exit reason: timeout after 60 seconds; proceeding with iNOW customizations as requested.");
+
+            await Task.Delay(TimeSpan.FromSeconds(5));
+            SalsaLogger.Info("ZNOW 5-second settle delay complete; continuing with iNOW customizations.");
         }
 
-        private static int FindRecentZnowProcessId(DateTime launchedAt)
+        private static bool IsProcessRunning(string processName)
         {
             Process[] processes;
-            try { processes = Process.GetProcessesByName("ZNOW"); } catch { return 0; }
-            try
-            {
-                foreach (Process process in processes)
-                {
-                    try { if (!process.HasExited && process.StartTime >= launchedAt.AddSeconds(-3)) return process.Id; }
-                    catch { }
-                }
-                return 0;
-            }
+            try { processes = Process.GetProcessesByName(processName); }
+            catch { return false; }
+            try { return processes.Any(process => { try { return !process.HasExited; } catch { return false; } }); }
             finally { foreach (Process process in processes) process.Dispose(); }
-        }
-
-        private static bool IsPersistentZnowShellProcess(string name)
-        {
-            return string.Equals(name, "CustomExplorer.exe", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(name, "explorer.exe", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(name, "conhost.exe", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static Dictionary<int, ProcessInfo> ReadProcessSnapshot()
-        {
-            var processes = new Dictionary<int, ProcessInfo>();
-            using (var searcher = new ManagementObjectSearcher("SELECT ProcessId, ParentProcessId, Name FROM Win32_Process"))
-            using (ManagementObjectCollection results = searcher.Get())
-                foreach (ManagementObject row in results)
-                using (row)
-                    processes[Convert.ToInt32(row["ProcessId"])] = new ProcessInfo(
-                        Convert.ToInt32(row["ProcessId"]), Convert.ToInt32(row["ParentProcessId"]),
-                        Convert.ToString(row["Name"]));
-            return processes;
-        }
-
-        private sealed class ProcessInfo
-        {
-            public ProcessInfo(int processId, int parentProcessId, string name)
-            { ProcessId = processId; ParentProcessId = parentProcessId; Name = name ?? string.Empty; }
-            public int ProcessId { get; private set; }
-            public int ParentProcessId { get; private set; }
-            public string Name { get; private set; }
         }
 
         private static string ResolveFallbackGlobalDirectory()

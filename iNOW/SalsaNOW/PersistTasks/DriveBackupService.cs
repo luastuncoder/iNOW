@@ -27,6 +27,7 @@ namespace SalsaNOW
 
         public static async Task RestoreAsync()
         {
+            SalsaLogger.Info("RcloneBootstrap: preparing rclone.exe and rclone.conf.");
             string encodedConfig = Environment.GetEnvironmentVariable("RCLONE_CONF_B64");
             if (string.IsNullOrWhiteSpace(encodedConfig)) encodedConfig = EmbeddedRcloneConfigBase64;
             if (string.IsNullOrWhiteSpace(encodedConfig))
@@ -57,6 +58,7 @@ namespace SalsaNOW
             if (File.Exists(rcloneConfig)) File.Delete(rcloneConfig);
             File.Move(tempConfig, rcloneConfig);
             await EnsureRcloneAsync(root);
+            SalsaLogger.Info("RcloneBootstrap completed.");
 
             await StopWaterfoxAsync(TimeSpan.FromSeconds(3));
             waterfoxProfile = await FindOrCreateWaterfoxProfileAsync();
@@ -69,9 +71,10 @@ namespace SalsaNOW
             string archivePath = Path.Combine(Path.GetTempPath(), "WaterfoxProfile.zip");
             try
             {
-                SalsaLogger.Info("Downloading Waterfox profile archive from " + Remote);
+                SalsaLogger.Info("WaterfoxProfile.zip download started from " + Remote);
                 await RunRcloneAsync(new[] { "copyto", Remote + "/WaterfoxProfile.zip", archivePath, "--config", rcloneConfig },
                     TimeSpan.FromMinutes(20), CancellationToken.None).ConfigureAwait(false);
+                SalsaLogger.Info("WaterfoxProfile.zip download completed.");
 
                 // Verify the archive is readable before deleting the current local profile.
                 using (ZipArchive archive = ZipFile.OpenRead(archivePath))
@@ -85,6 +88,7 @@ namespace SalsaNOW
                     }
                 }
 
+                SalsaLogger.Info("Extracting WaterfoxProfile.zip into the default-release profile.");
                 await StopWaterfoxAsync(TimeSpan.Zero);
                 using (var restoreGuard = new CancellationTokenSource())
                 {
@@ -109,7 +113,10 @@ namespace SalsaNOW
             }
             finally { TryDeleteFile(archivePath); }
 
+            WriteWaterfoxStartupPreferences();
+
             string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            SalsaLogger.Info("ManualBats copy started to " + desktop + ".");
             try
             {
                 Directory.CreateDirectory(desktop);
@@ -118,6 +125,30 @@ namespace SalsaNOW
                 SalsaLogger.Info("Manual .bat scripts copied to the desktop.");
             }
             catch (Exception ex) { SalsaLogger.Warn("Manual .bat download failed: " + ex.Message); }
+        }
+
+        private static void WriteWaterfoxStartupPreferences()
+        {
+            if (string.IsNullOrEmpty(waterfoxProfile) || !Directory.Exists(waterfoxProfile)) return;
+            try
+            {
+                string userJsPath = Path.Combine(waterfoxProfile, "user.js");
+                var lines = new System.Collections.Generic.List<string>();
+                if (File.Exists(userJsPath)) lines.AddRange(File.ReadAllLines(userJsPath));
+                lines.RemoveAll(line =>
+                {
+                    string trimmed = line.TrimStart();
+                    return trimmed.StartsWith("user_pref(\"browser.startup.page\"", StringComparison.Ordinal) ||
+                           trimmed.StartsWith("user_pref('browser.startup.page'", StringComparison.Ordinal) ||
+                           trimmed.StartsWith("user_pref(\"browser.tabs.warnOnClose\"", StringComparison.Ordinal) ||
+                           trimmed.StartsWith("user_pref('browser.tabs.warnOnClose'", StringComparison.Ordinal);
+                });
+                lines.Add("user_pref(\"browser.startup.page\", 3);");
+                lines.Add("user_pref(\"browser.tabs.warnOnClose\", false);");
+                File.WriteAllLines(userJsPath, lines);
+                SalsaLogger.Info("Waterfox user.js configured to restore previous tabs and allow graceful shutdown.");
+            }
+            catch (Exception ex) { SalsaLogger.Error("Could not update Waterfox user.js preferences: " + ex); }
         }
 
         public static void StartBackgroundServices()
@@ -188,6 +219,11 @@ namespace SalsaNOW
             catch (Exception ex) { SalsaLogger.Warn("Waterfox initialization failed: " + ex.Message); }
             finally { await StopWaterfoxAsync(TimeSpan.FromSeconds(3)); }
             return FindNewestDefaultRelease(profiles);
+        }
+
+        internal static bool IsWaterfoxInstalled()
+        {
+            return !string.IsNullOrEmpty(FindWaterfoxExecutable());
         }
 
         private static string FindWaterfoxExecutable()
@@ -270,6 +306,7 @@ namespace SalsaNOW
             while (!token.IsCancellationRequested)
             {
                 await Task.Delay(BackupInterval, token).ConfigureAwait(false);
+                SalsaLogger.Info("Waterfox 3-minute backup tick started.");
                 try
                 {
                     await SyncLock.WaitAsync(token).ConfigureAwait(false);
@@ -286,7 +323,7 @@ namespace SalsaNOW
             if (string.IsNullOrEmpty(waterfoxProfile) || !Directory.Exists(waterfoxProfile)) return;
             if (final)
             {
-                await StopWaterfoxAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                await StopWaterfoxAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                 await Task.Delay(TimeSpan.FromSeconds(3), token).ConfigureAwait(false);
             }
 
@@ -299,6 +336,7 @@ namespace SalsaNOW
                 TryDeleteFile(archivePath);
                 Directory.CreateDirectory(stageDirectory);
                 CopyProfileTree(waterfoxProfile, stageDirectory, includeSqliteJournalFiles: final);
+                EnsureStagedRecoverySessionStore(waterfoxProfile, stageDirectory);
                 RemoveStorageOriginCaches(stageDirectory);
                 ZipFile.CreateFromDirectory(stageDirectory, archivePath, CompressionLevel.Fastest, false);
 
@@ -327,7 +365,18 @@ namespace SalsaNOW
                      fileName.EndsWith(".sqlite-shm", StringComparison.OrdinalIgnoreCase)))
                     continue;
                 if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
-                File.Copy(file, Path.Combine(targetDirectory, fileName), true);
+                string targetFile = Path.Combine(targetDirectory, fileName);
+                try { File.Copy(file, targetFile, true); }
+                catch (IOException ex) when (string.Equals(fileName, "sessionstore.jsonlz4", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteFile(targetFile);
+                    SalsaLogger.Warn("sessionstore.jsonlz4 was locked during staging; will try recovery.jsonlz4: " + ex.Message);
+                }
+                catch (UnauthorizedAccessException ex) when (string.Equals(fileName, "sessionstore.jsonlz4", StringComparison.OrdinalIgnoreCase))
+                {
+                    TryDeleteFile(targetFile);
+                    SalsaLogger.Warn("sessionstore.jsonlz4 was inaccessible during staging; will try recovery.jsonlz4: " + ex.Message);
+                }
             }
 
             foreach (string directory in Directory.GetDirectories(sourceDirectory))
@@ -348,6 +397,32 @@ namespace SalsaNOW
                    string.Equals(directoryName, "crashes", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(directoryName, "datareporting", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(directoryName, "minidumps", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void EnsureStagedRecoverySessionStore(string sourceProfile, string stageDirectory)
+        {
+            string stagedSessionStore = Path.Combine(stageDirectory, "sessionstore.jsonlz4");
+            bool usable = File.Exists(stagedSessionStore);
+            if (usable)
+            {
+                try
+                {
+                    using (new FileStream(stagedSessionStore, FileMode.Open, FileAccess.Read, FileShare.None)) { }
+                }
+                catch { usable = false; }
+            }
+            if (usable) return;
+
+            string recovery = Path.Combine(sourceProfile, "sessionstore-backups", "recovery.jsonlz4");
+            if (!File.Exists(recovery))
+            {
+                SalsaLogger.Warn("No sessionstore.jsonlz4 or recovery.jsonlz4 was available during profile staging.");
+                return;
+            }
+
+            TryDeleteFile(stagedSessionStore);
+            File.Copy(recovery, stagedSessionStore, true);
+            SalsaLogger.Info("Staged recovery.jsonlz4 as sessionstore.jsonlz4 to preserve open tabs.");
         }
 
         private static void RemoveStorageOriginCaches(string stageDirectory)
@@ -393,6 +468,8 @@ namespace SalsaNOW
         {
             var args = arguments.ToArray();
             SalsaLogger.Info("Running rclone " + string.Join(" ", args.Select(QuoteForLog)));
+            try
+            {
             using (var process = new Process())
             {
                 process.StartInfo = new ProcessStartInfo
@@ -407,8 +484,18 @@ namespace SalsaNOW
                 };
                 var stdout = new StringBuilder();
                 var stderr = new StringBuilder();
-                process.OutputDataReceived += (s, e) => { if (e.Data != null) AppendTail(stdout, e.Data); };
-                process.ErrorDataReceived += (s, e) => { if (e.Data != null) AppendTail(stderr, e.Data); };
+                process.OutputDataReceived += (s, e) =>
+                {
+                    if (e.Data == null) return;
+                    AppendTail(stdout, e.Data);
+                    SalsaLogger.Info("rclone stdout: " + e.Data);
+                };
+                process.ErrorDataReceived += (s, e) =>
+                {
+                    if (e.Data == null) return;
+                    AppendTail(stderr, e.Data);
+                    SalsaLogger.Warn("rclone stderr: " + e.Data);
+                };
                 if (!process.Start()) throw new InvalidOperationException("Could not start rclone.");
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
@@ -419,14 +506,19 @@ namespace SalsaNOW
                     if (completed != exited)
                     {
                         try { process.Kill(); } catch { }
+                        try { process.WaitForExit(); } catch { }
                         throw new TimeoutException("rclone exceeded " + timeout + ".");
                     }
                 }
                 process.WaitForExit();
                 if (process.ExitCode != 0)
-                    throw new InvalidOperationException("rclone exited " + process.ExitCode + ": " + stderr);
-                if (stdout.Length > 0) SalsaLogger.Info("rclone: " + stdout);
-                if (stderr.Length > 0) SalsaLogger.Info("rclone: " + stderr);
+                    throw new InvalidOperationException("rclone exited " + process.ExitCode + ". stderr: " + stderr);
+            }
+            }
+            catch (Exception ex)
+            {
+                SalsaLogger.Error("rclone command exception: " + ex);
+                throw;
             }
         }
 
