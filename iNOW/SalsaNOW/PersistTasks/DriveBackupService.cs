@@ -299,13 +299,14 @@ namespace SalsaNOW
                 TryDeleteFile(archivePath);
                 Directory.CreateDirectory(stageDirectory);
                 CopyProfileTree(waterfoxProfile, stageDirectory, includeSqliteJournalFiles: final);
+                RemoveStorageOriginCaches(stageDirectory);
                 ZipFile.CreateFromDirectory(stageDirectory, archivePath, CompressionLevel.Fastest, false);
 
                 SalsaLogger.Info(final ? "Uploading archived final Waterfox profile." : "Uploading archived periodic Waterfox profile.");
                 await RunRcloneAsync(new[] { "delete", Remote, "--config", rcloneConfig, "--drive-use-trash=false" },
                     TimeSpan.FromMinutes(5), token).ConfigureAwait(false);
-                await RunRcloneAsync(new[] { "copyto", archivePath, Remote + "/WaterfoxProfile.zip", "--config", rcloneConfig },
-                    TimeSpan.FromMinutes(final ? 20 : 10), token).ConfigureAwait(false);
+                await RunRcloneAsync(new[] { "copyto", archivePath, Remote + "/WaterfoxProfile.zip", "--config", rcloneConfig,
+                    "--drive-chunk-size", "128M" }, TimeSpan.FromMinutes(final ? 20 : 10), token).ConfigureAwait(false);
             }
             finally
             {
@@ -343,7 +344,21 @@ namespace SalsaNOW
         {
             return string.Equals(directoryName, "cache2", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(directoryName, "startupCache", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(directoryName, "shader-cache", StringComparison.OrdinalIgnoreCase);
+                   string.Equals(directoryName, "shader-cache", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(directoryName, "crashes", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(directoryName, "datareporting", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(directoryName, "minidumps", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void RemoveStorageOriginCaches(string stageDirectory)
+        {
+            string storageDefault = Path.Combine(stageDirectory, "storage", "default");
+            if (!Directory.Exists(storageDefault)) return;
+            foreach (string originDirectory in Directory.GetDirectories(storageDefault))
+            {
+                string cacheDirectory = Path.Combine(originDirectory, "cache");
+                if (Directory.Exists(cacheDirectory)) Directory.Delete(cacheDirectory, true);
+            }
         }
 
         private static void TryDeleteFile(string path)

@@ -8,6 +8,10 @@ Wait for updater completion and transient ZNOW setup descendants before iNOW cus
 
 Replace many-file sync with a staged Fastest-compression `WaterfoxProfile.zip`, preserve cache/WAL filtering rules, restore from the single remote archive, and copy `*.bat` files from `gdrive:ManualBats` to Desktop on startup.
 
+## [2026-12-20] optimize | Strip site cache data and enlarge Drive chunks
+
+Exclude additional crash/telemetry caches and per-origin `storage/default/*/cache` directories from staged archives while retaining site storage and login data. Upload the archive with a 128M Drive chunk size.
+
 ## [2026-12-20] initialize | Start repository wiki
 
 Installed a lightweight persistent wiki schema based on the LLM Wiki pattern: content-oriented index, append-only chronological log, focused topic pages, and explicit source-safety/lint guidance. Source code remains authoritative.
