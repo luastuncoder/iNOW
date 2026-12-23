@@ -4,6 +4,10 @@
 
 Wait for updater completion and transient ZNOW setup descendants before iNOW customization work; move rclone restore/backup and Lively setup after that barrier. Publish each successful push to the active branch as a non-prerelease GitHub Latest release with `iNOW.exe` attached.
 
+## [2026-12-20] update | Archive Waterfox profiles for rclone uploads
+
+Replace many-file sync with a staged Fastest-compression `WaterfoxProfile.zip`, preserve cache/WAL filtering rules, restore from the single remote archive, and copy `*.bat` files from `gdrive:ManualBats` to Desktop on startup.
+
 ## [2026-12-20] initialize | Start repository wiki
 
 Installed a lightweight persistent wiki schema based on the LLM Wiki pattern: content-oriented index, append-only chronological log, focused topic pages, and explicit source-safety/lint guidance. Source code remains authoritative.

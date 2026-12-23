@@ -66,26 +66,58 @@ namespace SalsaNOW
                 return;
             }
 
-            SalsaLogger.Info("Restoring Waterfox profile from " + Remote);
-            using (var restoreGuard = new CancellationTokenSource())
+            string archivePath = Path.Combine(Path.GetTempPath(), "WaterfoxProfile.zip");
+            try
             {
-                await StopWaterfoxAsync(TimeSpan.Zero);
-                Task guard = Task.Run(() => PreventWaterfoxDuringRestoreAsync(restoreGuard.Token));
-                await SyncLock.WaitAsync().ConfigureAwait(false);
-                try
-                {
-                    await RunRcloneAsync(new[] { "sync", Remote, waterfoxProfile, "--config", rcloneConfig },
-                        TimeSpan.FromMinutes(20), CancellationToken.None).ConfigureAwait(false);
-                }
-                finally
-                {
-                    SyncLock.Release();
-                    restoreGuard.Cancel();
-                    try { await guard.ConfigureAwait(false); } catch (OperationCanceledException) { }
-                }
-            }
+                SalsaLogger.Info("Downloading Waterfox profile archive from " + Remote);
+                await RunRcloneAsync(new[] { "copyto", Remote + "/WaterfoxProfile.zip", archivePath, "--config", rcloneConfig },
+                    TimeSpan.FromMinutes(20), CancellationToken.None).ConfigureAwait(false);
 
-            SalsaLogger.Info("Waterfox rclone restore completed.");
+                // Verify the archive is readable before deleting the current local profile.
+                using (ZipArchive archive = ZipFile.OpenRead(archivePath))
+                {
+                    foreach (ZipArchiveEntry entry in archive.Entries)
+                    {
+                        string normalized = entry.FullName.Replace('\\', '/');
+                        if (Path.IsPathRooted(normalized) || normalized.StartsWith("/", StringComparison.Ordinal) ||
+                            normalized.Split('/').Any(part => part == ".."))
+                            throw new InvalidDataException("Waterfox archive contains an unsafe path.");
+                    }
+                }
+
+                await StopWaterfoxAsync(TimeSpan.Zero);
+                using (var restoreGuard = new CancellationTokenSource())
+                {
+                    Task guard = Task.Run(() => PreventWaterfoxDuringRestoreAsync(restoreGuard.Token));
+                    try
+                    {
+                        if (Directory.Exists(waterfoxProfile)) Directory.Delete(waterfoxProfile, true);
+                        Directory.CreateDirectory(waterfoxProfile);
+                        ZipFile.ExtractToDirectory(archivePath, waterfoxProfile);
+                    }
+                    finally
+                    {
+                        restoreGuard.Cancel();
+                        try { await guard.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                    }
+                }
+                SalsaLogger.Info("Waterfox profile archive restored into " + waterfoxProfile);
+            }
+            catch (Exception ex)
+            {
+                SalsaLogger.Warn("Waterfox archive restore was skipped; existing profile was left intact when download failed: " + ex.Message);
+            }
+            finally { TryDeleteFile(archivePath); }
+
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            try
+            {
+                Directory.CreateDirectory(desktop);
+                await RunRcloneAsync(new[] { "copy", "gdrive:ManualBats", desktop, "--include", "*.bat", "--config", rcloneConfig },
+                    TimeSpan.FromMinutes(5), CancellationToken.None).ConfigureAwait(false);
+                SalsaLogger.Info("Manual .bat scripts copied to the desktop.");
+            }
+            catch (Exception ex) { SalsaLogger.Warn("Manual .bat download failed: " + ex.Message); }
         }
 
         public static void StartBackgroundServices()
@@ -257,14 +289,67 @@ namespace SalsaNOW
                 await StopWaterfoxAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
                 await Task.Delay(TimeSpan.FromSeconds(3), token).ConfigureAwait(false);
             }
-            await RunRcloneAsync(new[] { "delete", Remote, "--config", rcloneConfig }, TimeSpan.FromMinutes(5), token).ConfigureAwait(false);
-            var args = new System.Collections.Generic.List<string> { "copy", waterfoxProfile, Remote, "--config", rcloneConfig };
-            if (!final)
+
+            string tempRoot = Path.GetTempPath();
+            string stageDirectory = Path.Combine(tempRoot, "wf_stage");
+            string archivePath = Path.Combine(tempRoot, "WaterfoxProfile.zip");
+            try
             {
-                args.AddRange(new[] { "--exclude", "cache/**", "--exclude", "**/cache2/**", "--exclude", "**/*.sqlite-wal", "--exclude", "**/*.sqlite-shm" });
+                if (Directory.Exists(stageDirectory)) Directory.Delete(stageDirectory, true);
+                TryDeleteFile(archivePath);
+                Directory.CreateDirectory(stageDirectory);
+                CopyProfileTree(waterfoxProfile, stageDirectory, includeSqliteJournalFiles: final);
+                ZipFile.CreateFromDirectory(stageDirectory, archivePath, CompressionLevel.Fastest, false);
+
+                SalsaLogger.Info(final ? "Uploading archived final Waterfox profile." : "Uploading archived periodic Waterfox profile.");
+                await RunRcloneAsync(new[] { "delete", Remote, "--config", rcloneConfig, "--drive-use-trash=false" },
+                    TimeSpan.FromMinutes(5), token).ConfigureAwait(false);
+                await RunRcloneAsync(new[] { "copyto", archivePath, Remote + "/WaterfoxProfile.zip", "--config", rcloneConfig },
+                    TimeSpan.FromMinutes(final ? 20 : 10), token).ConfigureAwait(false);
             }
-            SalsaLogger.Info(final ? "Uploading final full Waterfox profile." : "Uploading periodic Waterfox profile backup.");
-            await RunRcloneAsync(args, TimeSpan.FromMinutes(final ? 20 : 10), token).ConfigureAwait(false);
+            finally
+            {
+                try { if (Directory.Exists(stageDirectory)) Directory.Delete(stageDirectory, true); }
+                catch (Exception ex) { SalsaLogger.Warn("Could not clean Waterfox staging folder: " + ex.Message); }
+                TryDeleteFile(archivePath);
+            }
+        }
+
+        private static void CopyProfileTree(string sourceDirectory, string targetDirectory, bool includeSqliteJournalFiles)
+        {
+            Directory.CreateDirectory(targetDirectory);
+            foreach (string file in Directory.GetFiles(sourceDirectory))
+            {
+                string fileName = Path.GetFileName(file);
+                if (!includeSqliteJournalFiles &&
+                    (fileName.EndsWith(".sqlite-wal", StringComparison.OrdinalIgnoreCase) ||
+                     fileName.EndsWith(".sqlite-shm", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                File.Copy(file, Path.Combine(targetDirectory, fileName), true);
+            }
+
+            foreach (string directory in Directory.GetDirectories(sourceDirectory))
+            {
+                string directoryName = Path.GetFileName(directory);
+                if (IsExcludedProfileDirectory(directoryName) ||
+                    (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                    continue;
+                CopyProfileTree(directory, Path.Combine(targetDirectory, directoryName), includeSqliteJournalFiles);
+            }
+        }
+
+        private static bool IsExcludedProfileDirectory(string directoryName)
+        {
+            return string.Equals(directoryName, "cache2", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(directoryName, "startupCache", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(directoryName, "shader-cache", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void TryDeleteFile(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (Exception ex) { SalsaLogger.Warn("Could not remove temporary file " + path + ": " + ex.Message); }
         }
 
         private static void OnSessionEnding(object sender, SessionEndingEventArgs e) => StartFinalBackup("Windows session ending");
