@@ -233,7 +233,7 @@ namespace SalsaNOW
 
         private static void OnSessionEnding(object sender, SessionEndingEventArgs e) => StartFinalBackup("Windows session ending");
         private static void OnProcessExit(object sender, EventArgs e) => StartFinalBackup("iNOW process exit");
-        private static void StartFinalBackup(string reason)
+        internal static void StartFinalBackup(string reason)
         {
             if (Interlocked.Exchange(ref finalBackupStarted, 1) != 0) return;
             SalsaLogger.Info("Starting final Waterfox backup: " + reason);
