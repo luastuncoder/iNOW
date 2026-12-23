@@ -22,8 +22,7 @@ namespace SalsaNOW
         {
             string installDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Microsoft",
-                "dotnet");
+                "Microsoft", "dotnet");
             return HasSharedFramework(installDir, "Microsoft.NETCore.App", channel)
                 && HasSharedFramework(installDir, "Microsoft.WindowsDesktop.App", channel);
         }

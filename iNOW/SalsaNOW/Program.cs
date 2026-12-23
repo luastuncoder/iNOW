@@ -1,12 +1,10 @@
 using System;
 using System.IO;
-using System.Linq;
 using System.Net;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Diagnostics;
-using Newtonsoft.Json;
 
 namespace SalsaNOW
 {
@@ -28,7 +26,6 @@ namespace SalsaNOW
         private static string currentPath = Directory.GetCurrentDirectory();
         private static readonly CancellationTokenSource cts = new CancellationTokenSource();
         private static string customAppsJsonPath = null;
-        private static bool earlyFallbackSelected;
 
         [STAThread]
         static async Task Main(string[] args)
@@ -40,9 +37,9 @@ namespace SalsaNOW
             SteamDetach.RemoveSteamEnvironments();
             if (await BackupsApp.HandleCommandLineAsync(args)) return;
 
-            string iNowTitle = "iNOW customizations for ZNOW V" + CurrentVersion();
+            string salsaNowTitle = "iNOW customizations for ZNOW V" + CurrentVersion();
 
-            Console.Title = iNowTitle;
+            Console.Title = salsaNowTitle;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -52,8 +49,8 @@ namespace SalsaNOW
                 }
             }
 
-            Console.WriteLine(iNowTitle);
-            Console.WriteLine("ZNOW provides the session startup; iNOW applies its extra persistence and customization tasks after ZNOW starts.");
+            Console.WriteLine(salsaNowTitle);
+            Console.WriteLine("iNOW is a ZNOW add-on: the updater owns core startup and the desktop shell; iNOW applies extra persistence tasks.");
             Console.WriteLine("");
 
             if (!Directory.Exists(@"C:\Asgard"))
@@ -67,110 +64,86 @@ namespace SalsaNOW
             ServicePointManager.Expect100Continue = false;
             ServicePointManager.UseNagleAlgorithm = false;
 
-            // Recovery mode prompt
-            const string text = "Press DEL key for recovery mode";
-            DateTime start = DateTime.Now;
-            DateTime end = start.AddSeconds(1.5);
-
-            while (DateTime.Now < end)
-            {
-                if (Console.KeyAvailable)
-                {
-                    var key = Console.ReadKey(true);
-
-                    if (key.Key == ConsoleKey.Delete)
-                    {
-                        // Clear the prompt line
-                        Console.Write("\r" + new string(' ', Console.BufferWidth - 1) + "\r");
-
-                        Console.WriteLine("Recovery mode selected.");
-                        await RecoveryMode.ShowRecoveryPrompt();
-                        return;
-                    }
-                }
-
-                int dots = Math.Min((int)(DateTime.Now - start).TotalSeconds + 1, 3);
-
-                Console.Write($"\r{text}{new string('.', dots)}");
-
-                Thread.Sleep(10);
-            }
-
-            // Clear the prompt line before continuing
-            Console.Write("\r" + new string(' ', Console.BufferWidth - 1) + "\r");
-
-            // One SalsaNOW per session. A second one would re-download UsgMethod.exe, steamui.zip and
-            // SalsaSteamStartup.exe while the first one's copies are running, and start Steam a second time.
-            // Checked after the recovery prompt so recovery mode stays reachable while SalsaNOW runs.
+            // One iNOW instance per session. Acquire this before launching the upstream updater.
             if (!TryAcquireSingleInstance())
             {
                 Console.WriteLine("[!] iNOW is already running. Exiting...");
                 await Task.Delay(3000); Environment.Exit(0);
             }
 
-            // Choose the persistent data root without waiting on the old SalsaNOW directory
-            // manifest, then start ZNOW before iNOW performs any of its customizations.
+            // Choose storage locally and start the updater before any iNOW customization or legacy
+            // SalsaNOW startup work. This deliberately avoids the remote directory.json dependency.
             globalDirectory = ResolveFallbackGlobalDirectory();
             Directory.CreateDirectory(globalDirectory);
             SalsaLogger.Initialize(globalDirectory);
-            earlyFallbackSelected = true;
-            SalsaLogger.Info("Selected the persistent data directory before ZNOW startup: " + globalDirectory);
+            SalsaLogger.Info("Using local persistent data path: " + globalDirectory);
+            bool znowUpdaterStarted = await TryStartBundledZnowUpdaterAsync();
+            if (!znowUpdaterStarted)
+            {
+                SalsaLogger.Warn("ZNOWUpdater could not be started; using iNOW's legacy fallback startup.");
 
-            bool znowUpdaterStarted = await TryStartZnowUpdaterAndWaitAsync();
-
-            // Keep iNOW's persistence/customization work, but don't start a second copy of
-            // ZNOW's app-install/Steam flow when its updater is available.
-            await Startup();
+                // Keep recovery mode available only when the updater could not take ownership.
+                const string recoveryPrompt = "Press DEL key for recovery mode";
+                DateTime recoveryStart = DateTime.Now;
+                while (DateTime.Now < recoveryStart.AddSeconds(1.5))
+                {
+                    if (Console.KeyAvailable && Console.ReadKey(true).Key == ConsoleKey.Delete)
+                    {
+                        Console.WriteLine("Recovery mode selected.");
+                        await RecoveryMode.ShowRecoveryPrompt();
+                        return;
+                    }
+                    int dots = Math.Min((int)(DateTime.Now - recoveryStart).TotalSeconds + 1, 3);
+                    Console.Write($"\r{recoveryPrompt}{new string('.', dots)}");
+                    Thread.Sleep(10);
+                }
+                Console.WriteLine();
+            }
 
             // Overlay stays loaded. Drop its process hooks before anything else is started.
             SteamDetach.DisarmOverlay();
 
             // Load configuration once to share settings across modules
             SalsaSettings.Load();
+            Task dotNetInstall = DotNetInstaller.StartDotNetInstallAsync(cts.Token);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await dotNetInstall;
+                    if (!DotNetInstaller.IsDesktopRuntimeInstalled("9.0"))
+                    {
+                        SalsaLogger.Error("Skipping Lively because the .NET 9 Desktop Runtime could not be installed.");
+                        return;
+                    }
+                    await LivelyWallpaperInstaller.InstallAndApplyAsync(globalDirectory);
+                }
+                catch (Exception ex) { SalsaLogger.Error("Lively wallpaper setup failed: " + ex.Message); }
+            });
 
             _ = Task.Run(() => BackgroundTasks.EnvironmentSetup());
 
-            // Apply iNOW-specific work only after ZNOW has been observed running, but isolate
-            // potentially slow downloads, profile copies, and OAuth prompts so the customization
-            // process never holds the session at a blank/idle screen.
-            _ = StartBackgroundStep("Registry backup", () => AutoPersist.BackupDesktopRegistry(cts.Token, globalDirectory));
-            _ = StartBackgroundStep("Custom registry files", () => AutoPersist.ApplyCustomRegistryFiles(globalDirectory));
-            Task gameSavePersistence = StartBackgroundStep("Game-save persistence", () => AutoPersist.SetupGameSavesAsync(globalDirectory));
-            Task browserPersistence = StartBackgroundStep("Browser persistence", () => BrowserPersistence.SetupAsync(globalDirectory));
-            _ = StartBackgroundStep("Google Drive backup", async () =>
-            {
-                await Task.WhenAll(gameSavePersistence, browserPersistence);
-                try { await DriveBackupService.StartAsync(globalDirectory); }
-                catch (OperationCanceledException) { SalsaLogger.Info("Google Drive persistence was skipped for this session."); }
-                catch (Exception ex) { SalsaLogger.Error("Google Drive persistence could not start: " + ex.Message); }
-            });
+            // Restore Waterfox before exposing the desktop to browser use. The service is a no-op
+            // until RCLONE_CONF_B64 is configured; it never opens an OAuth or passphrase prompt.
+            try { await RcloneBrowserBackupService.StartAsync(); }
+            catch (Exception ex) { SalsaLogger.Error("rclone browser restore could not start: " + ex.Message); }
 
-            // Fire-and-forget session services. Runtime provisioning is limited to Lively's .NET 9
-            // dependency and runs independently; it must not hold up the visible ZNOW session or menu.
+            // Apply the remaining iNOW customizations only after ZNOW is running. These are
+            // independent of ZNOW's desktop shell; Waterfox is intentionally excluded from the
+            // legacy local-profile junction list because rclone owns that profile now.
+            _ = AutoPersist.BackupDesktopRegistry(cts.Token, globalDirectory);
+            _ = AutoPersist.ApplyCustomRegistryFiles(globalDirectory);
+            _ = Task.Run(() => AutoPersist.SetupGameSavesAsync(globalDirectory));
+            _ = BrowserPersistence.SetupAsync(globalDirectory);
+
+            // Fire and forget non-blocking background services
             _ = BackgroundTasks.StartShortcutsSavingAsync(globalDirectory, cts.Token);
             _ = BackgroundTasks.StartTerminateGFNExplorerShellAsync(cts.Token);
             _ = BackgroundTasks.StartEacWatcherAsync(cts.Token);
             _ = BackgroundTasks.StartBrickPreventionAsync(cts.Token);
-            Task dotNetInstall = DotNetInstaller.StartDotNetInstallAsync(cts.Token);
-            StartBackgroundStep("Lively wallpaper", async () =>
-            {
-                await dotNetInstall;
-                if (!DotNetInstaller.IsDesktopRuntimeInstalled("9.0"))
-                {
-                    SalsaLogger.Error("Skipping Lively startup because the .NET 9 Desktop Runtime is unavailable.");
-                    return;
-                }
-                await LivelyWallpaperInstaller.InstallAndApplyAsync(globalDirectory);
-            });
             _ = Task.Run(() => NvidiaManager.EnableRTX());
 
-            if (znowUpdaterStarted)
-            {
-                // ZNOW owns the desktop shell, including the SalsaNOW Start menu and its
-                // Shutdown Session action. Do not replace it with iNOW's separate Open-Shell flow.
-                SalsaLogger.Info("Leaving ZNOW's desktop shell and Shutdown Session menu in control.");
-            }
-            else
+            if (!znowUpdaterStarted)
             {
                 await Task.WhenAll(
                     DesktopInstaller.DesktopInstallAsync(globalDirectory),
@@ -179,6 +152,10 @@ namespace SalsaNOW
                     StartSteamAsync(globalDirectory));
                 await FinalBackgroundTasks.FinalTasks(globalDirectory, cts.Token);
                 await JumpIntoAction.StartAsync();
+            }
+            else
+            {
+                SalsaLogger.Info("ZNOW owns Steam and the desktop shell; iNOW will not run its legacy core startup or replace the Shutdown Session menu.");
             }
 
             try { await Task.Delay(Timeout.Infinite, cts.Token); } catch (TaskCanceledException) { }
@@ -230,28 +207,12 @@ namespace SalsaNOW
             }
         }
 
-        private static Task StartBackgroundStep(string name, Func<Task> action)
-        {
-            return Task.Run(async () =>
-            {
-                try
-                {
-                    SalsaLogger.Info("Starting iNOW customization: " + name + ".");
-                    await action();
-                    SalsaLogger.Info("iNOW customization finished: " + name + ".");
-                }
-                catch (Exception ex)
-                {
-                    SalsaLogger.Error("iNOW customization failed (" + name + "): " + ex.Message);
-                }
-            });
-        }
-
-        private static async Task<bool> TryStartZnowUpdaterAndWaitAsync()
+        private static async Task<bool> TryStartBundledZnowUpdaterAsync()
         {
             const string resourceName = "SalsaNOW.ZNOWUpdater.exe";
             string updaterDirectory = Path.Combine(globalDirectory, "Updater");
             string updaterPath = Path.Combine(updaterDirectory, "ZNOWUpdater.exe");
+            bool launched = false;
 
             try
             {
@@ -259,75 +220,71 @@ namespace SalsaNOW
                 using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
                 {
                     if (resource == null)
-                        throw new FileNotFoundException("The bundled ZNOWUpdater resource is missing.");
+                        throw new FileNotFoundException("The bundled ZNOWUpdater.exe resource is missing.");
 
-                    bool needsWrite = !File.Exists(updaterPath) || new FileInfo(updaterPath).Length != resource.Length;
-                    if (needsWrite)
-                    {
-                        resource.Position = 0;
-                        using (var output = new FileStream(updaterPath, FileMode.Create, FileAccess.Write, FileShare.None))
-                            resource.CopyTo(output);
-                    }
+                    string temporaryPath = updaterPath + ".new";
+                    using (var output = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        await resource.CopyToAsync(output);
+                    if (File.Exists(updaterPath)) File.Delete(updaterPath);
+                    File.Move(temporaryPath, updaterPath);
                 }
 
-                DateTime launchStarted = DateTime.Now;
+                DateTime started = DateTime.Now;
                 using (Process updater = Process.Start(new ProcessStartInfo
                 {
                     FileName = updaterPath,
                     WorkingDirectory = updaterDirectory,
-                    UseShellExecute = false,
-                    CreateNoWindow = false
+                    UseShellExecute = true
                 }))
                 {
                     if (updater == null)
                         throw new InvalidOperationException("Windows did not start ZNOWUpdater.exe.");
+                    launched = true;
+                    SalsaLogger.Info("Launched ZNOWUpdater.exe before iNOW customization work.");
 
-                    SalsaLogger.Info("Started bundled ZNOWUpdater.exe; waiting for the ZNOW process before applying iNOW customizations.");
-                    DateTime deadline = DateTime.UtcNow.AddMinutes(3);
-                    DateTime updaterExitedAt = DateTime.MinValue;
+                    DateTime deadline = DateTime.UtcNow.AddSeconds(30);
                     while (DateTime.UtcNow < deadline)
                     {
-                        if (HasZnowProcessStartedSince(launchStarted))
+                        if (HasRecentZnowProcess(started))
                         {
-                            SalsaLogger.Info("ZNOW is running; continuing with iNOW customizations.");
+                            SalsaLogger.Info("ZNOW process is running; continuing with iNOW add-ons.");
                             return true;
                         }
-
                         if (updater.HasExited)
                         {
-                            if (updaterExitedAt == DateTime.MinValue)
-                                updaterExitedAt = DateTime.UtcNow;
-                            else if (DateTime.UtcNow - updaterExitedAt > TimeSpan.FromSeconds(2))
-                                break;
+                            await Task.Delay(1500);
+                            if (HasRecentZnowProcess(started))
+                                SalsaLogger.Info("ZNOW process started after its updater exited.");
+                            else
+                                SalsaLogger.Warn("Updater exited without a detectable ZNOW process; not starting a duplicate legacy core.");
+                            return true;
                         }
-
                         await Task.Delay(500);
                     }
-                }
 
-                SalsaLogger.Warn("ZNOWUpdater started, but iNOW could not confirm a ZNOW process before its wait ended. Keeping ZNOW as the sole startup owner to avoid launching a duplicate SalsaNOW session.");
-                return true;
+                    SalsaLogger.Warn("ZNOW startup is taking longer than 30 seconds; leaving its updater in control and suppressing the legacy duplicate startup.");
+                    return true;
+                }
             }
             catch (Exception ex)
             {
-                SalsaLogger.Error("Could not start ZNOWUpdater.exe: " + ex.Message);
-                return false;
+                SalsaLogger.Error("Could not launch bundled ZNOWUpdater.exe: " + ex.Message);
+                return launched;
             }
         }
 
-        private static bool HasZnowProcessStartedSince(DateTime launchStarted)
+        private static bool HasRecentZnowProcess(DateTime launchedAt)
         {
             Process[] processes;
             try { processes = Process.GetProcessesByName("ZNOW"); }
             catch { return false; }
-
             try
             {
                 foreach (Process process in processes)
                 {
                     try
                     {
-                        if (!process.HasExited && process.StartTime >= launchStarted.AddSeconds(-2))
+                        if (!process.HasExited && process.StartTime >= launchedAt.AddSeconds(-3))
                             return true;
                     }
                     catch { }
@@ -336,104 +293,33 @@ namespace SalsaNOW
             }
             finally
             {
-                foreach (Process process in processes)
-                    process.Dispose();
+                foreach (Process process in processes) process.Dispose();
             }
-        }
-
-        static async Task Startup()
-        {
-            Exception lastManifestError = null;
-            const string directoryManifestUrl = "https://salsanowfiles.work/jsons/directory.json";
-
-            // The CDN occasionally fails DNS resolution in cloud sessions. Retry briefly, but do not
-            // make app startup depend on that host: an existing persistent data directory is safer
-            // than terminating iNOW before its local setup can run.
-            for (int attempt = 1; attempt <= 3 && string.IsNullOrWhiteSpace(globalDirectory); attempt++)
-            {
-                try
-                {
-                    using (var wc = new WebClient())
-                    {
-                        string json = await wc.DownloadStringTaskAsync(new Uri(directoryManifestUrl));
-                        var entries = JsonConvert.DeserializeObject<System.Collections.Generic.List<SavePath>>(json);
-                        SavePath entry = entries == null ? null : entries.FirstOrDefault();
-                        if (entry == null || string.IsNullOrWhiteSpace(entry.directoryCreate) || !Path.IsPathRooted(entry.directoryCreate))
-                            throw new InvalidDataException("The directory manifest did not contain a valid absolute data path.");
-
-                        string manifestDirectory = Path.GetFullPath(entry.directoryCreate);
-                        Directory.CreateDirectory(manifestDirectory);
-                        globalDirectory = manifestDirectory;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    lastManifestError = ex;
-                    if (attempt < 3) await Task.Delay(TimeSpan.FromSeconds(attempt));
-                }
-            }
-
-            bool usedFallback = earlyFallbackSelected || string.IsNullOrWhiteSpace(globalDirectory);
-            if (usedFallback)
-            {
-                globalDirectory = ResolveFallbackGlobalDirectory();
-                Directory.CreateDirectory(globalDirectory);
-            }
-
-            SalsaLogger.Initialize(globalDirectory);
-            if (earlyFallbackSelected)
-                SalsaLogger.Info("Using the selected persistent fallback path for this session: " + globalDirectory);
-            else if (usedFallback)
-                SalsaLogger.Warn("Could not load the remote data-directory manifest after 3 attempts; using fallback path " + globalDirectory + ". " + (lastManifestError == null ? "" : lastManifestError.Message));
-            else
-                SalsaLogger.Info("Loaded the persistent data-directory path from the remote manifest.");
-
-            SteamDetach.LogDisarmResult();
-            SalsaLogger.Info("Main directory created " + globalDirectory);
         }
 
         private static string ResolveFallbackGlobalDirectory()
         {
             const string persistentDrive = @"I:\";
-            string[] preferredNames = { "iNOW", "SalsaNOW", "ZNOW", "SalsaNOWFiles" };
-
+            string[] names = { "iNOW", "SalsaNOW", "ZNOW", "SalsaNOWFiles" };
             if (Directory.Exists(persistentDrive))
             {
-                // Prefer any existing iNOW/SalsaNOW location that already contains persisted state.
-                foreach (string name in preferredNames)
+                foreach (string name in names)
                 {
                     string candidate = Path.Combine(persistentDrive, name);
-                    if (HasExistingPersistentState(candidate)) return candidate;
+                    if (Directory.Exists(Path.Combine(candidate, "Game Saves")) ||
+                        Directory.Exists(Path.Combine(candidate, "Browser Data")) ||
+                        File.Exists(Path.Combine(candidate, "iNOW.log")) ||
+                        File.Exists(Path.Combine(candidate, "SalsaNOW.log")))
+                        return candidate;
                 }
-
-                // The manifest may have chosen a custom folder name; reuse it if its data markers exist.
-                try
-                {
-                    foreach (string candidate in Directory.GetDirectories(persistentDrive))
-                        if (HasExistingPersistentState(candidate)) return candidate;
-                }
-                catch { }
-
-                // I: is documented by this environment as the persistent drive.
-                foreach (string name in preferredNames)
+                foreach (string name in names)
                 {
                     string candidate = Path.Combine(persistentDrive, name);
                     if (Directory.Exists(candidate)) return candidate;
                 }
                 return Path.Combine(persistentDrive, "iNOW");
             }
-
-            // Local fallback lets startup continue outside GFN; unlike I:, this may not survive a reset.
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iNOW");
-        }
-
-        private static bool HasExistingPersistentState(string directory)
-        {
-            return Directory.Exists(Path.Combine(directory, "Game Saves")) ||
-                   Directory.Exists(Path.Combine(directory, "Browser Data")) ||
-                   Directory.Exists(Path.Combine(directory, "RegistryBackups")) ||
-                   File.Exists(Path.Combine(directory, "SalsaNOW.log")) ||
-                   File.Exists(Path.Combine(directory, "iNOW.log"));
         }
     }
 }

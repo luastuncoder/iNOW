@@ -1,0 +1,18 @@
+# Local analysis tools and downloaded/user-provided materials
+.venv-watch/
+google_drive/
+AUTOMATIC BACKUPS.txt
+
+# .NET Framework build outputs and package restore
+**/bin/
+**/obj/
+**/packages/
+*.user
+*.suo
+*.pdb
+*.log
+
+# Local configuration/secrets
+credentials.json
+rclone.conf
+*.token

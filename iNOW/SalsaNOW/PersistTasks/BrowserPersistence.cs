@@ -42,7 +42,7 @@ namespace SalsaNOW
                 new Profile("Opera Stable", Path.Combine(roaming, "Opera Software", "Opera Stable")),
                 new Profile("Opera GX", Path.Combine(roaming, "Opera Software", "Opera GX Stable")),
                 new Profile("Firefox", Path.Combine(roaming, "Mozilla", "Firefox", "Profiles")),
-                new Profile("Waterfox", Path.Combine(roaming, "Waterfox", "Profiles")),
+                // Waterfox is managed exclusively by RcloneBrowserBackupService.
                 new Profile("Floorp", Path.Combine(roaming, "Floorp", "Profiles"))
             };
 
