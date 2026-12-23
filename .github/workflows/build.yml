@@ -62,7 +62,14 @@ jobs:
           Write-Host 'Injected RCLONE_CONF_B64 into this build only.'
 
       - name: Build Release
-        run: msbuild iNOW/SalsaNOW.sln /m /p:Configuration=Release '/p:Platform=Any CPU' /verbosity:minimal '/flp:logfile=msbuild.log;verbosity=normal'
+        run: |
+          msbuild iNOW/SalsaNOW.sln /m /p:Configuration=Release '/p:Platform=Any CPU' /verbosity:minimal '/flp:logfile=msbuild.log;verbosity=normal'
+          $buildExit = $LASTEXITCODE
+          if ($buildExit -ne 0) {
+            $errors = Select-String -Path msbuild.log -Pattern 'error [A-Z]{2,}[0-9]+|: error ' -Context 0,1
+            foreach ($item in $errors) { Write-Host "::error::$($item.Line)" }
+            exit $buildExit
+          }
 
       - name: Upload MSBuild log for diagnosis
         if: always()
