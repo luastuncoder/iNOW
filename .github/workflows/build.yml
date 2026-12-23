@@ -44,6 +44,23 @@ jobs:
       - name: Restore NuGet packages
         run: nuget restore iNOW/SalsaNOW.sln -NonInteractive
 
+      - name: Embed optional rclone config
+        env:
+          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONF_B64 }}
+        run: |
+          $encoded = ($env:RCLONE_CONF_B64 -replace '\s', '')
+          if ([string]::IsNullOrWhiteSpace($encoded)) {
+            Write-Host 'RCLONE_CONF_B64 is empty; build will use runtime environment configuration.'
+            exit 0
+          }
+          $sourcePath = 'iNOW/SalsaNOW/PersistTasks/DriveBackupService.cs'
+          $source = Get-Content $sourcePath -Raw
+          $pattern = 'private const string EmbeddedRcloneConfigBase64 = "";'
+          if (-not $source.Contains($pattern)) { throw 'Expected empty rclone config constant was not found.' }
+          $replacement = 'private const string EmbeddedRcloneConfigBase64 = "' + $encoded + '";'
+          [System.IO.File]::WriteAllText($sourcePath, $source.Replace($pattern, $replacement), [System.Text.UTF8Encoding]::new($false))
+          Write-Host 'Injected RCLONE_CONF_B64 into this build only.'
+
       - name: Build Release
         run: msbuild iNOW/SalsaNOW.sln /m /p:Configuration=Release '/p:Platform=Any CPU' /verbosity:minimal '/flp:logfile=msbuild.log;verbosity=normal'
 

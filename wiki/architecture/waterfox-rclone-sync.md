@@ -6,7 +6,7 @@ Unattended persistence of the Waterfox `*.default-release` profile through the u
 
 ## Current design
 
-- Configuration is supplied via the `RCLONE_CONF_B64` environment variable or a local build-time constant. The value is decoded to `%USERPROFILE%\Downloads\rclone\rclone.conf`; secrets are never committed.
+- Configuration is supplied at runtime via `RCLONE_CONF_B64`, or optionally embedded at Windows build time from the GitHub Actions secret of the same name. With an empty secret the build proceeds and runtime environment configuration remains available. A nonempty secret is embedded in the executable and must only be used when distributing that credential in the binary is acceptable. The value is decoded to `%USERPROFILE%\Downloads\rclone\rclone.conf`; secrets are not committed.
 - `rclone.exe` is downloaded from the official current Windows AMD64 ZIP only when absent, extracted into the same directory, and the temporary archive tree is removed.
 - Startup closes Waterfox, initializes a profile if needed, and restores with `rclone sync gdrive:Browser Data <profile> --config <rclone.conf>`.
 - A 10-minute loop performs remote delete followed by filtered copy, omitting caches and live SQLite WAL/SHM files.

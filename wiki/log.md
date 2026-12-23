@@ -7,3 +7,7 @@ Installed a lightweight persistent wiki schema based on the LLM Wiki pattern: co
 ## [2026-12-20] update | Replace interactive Drive backup with rclone Waterfox sync
 
 Removed the Google OAuth/passphrase flow, added the rclone startup restore/periodic/final backup lifecycle, and made ZNOW updater ownership explicit. Updated the Waterfox persistence and startup pages; no rclone credentials were recorded in the wiki.
+
+## [2026-12-23] fix | Prepare .NET Framework references and optional rclone secret injection
+
+Use framework compression assemblies explicitly, remove obsolete compression NuGet packages, confirm HTTP reference and source imports, and optionally embed the Actions secret only when nonempty. Empty-secret builds continue using runtime environment configuration.
