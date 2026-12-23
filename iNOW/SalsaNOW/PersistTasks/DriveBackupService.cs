@@ -17,7 +17,7 @@ namespace SalsaNOW
         private const string RcloneDownloadUrl = "https://downloads.rclone.org/rclone-current-windows-amd64.zip";
         private const string Remote = "gdrive:Browser Data";
         private const string EmbeddedRcloneConfigBase64 = ""; // Never commit a populated credential value.
-        private static readonly TimeSpan BackupInterval = TimeSpan.FromMinutes(10);
+        private static readonly TimeSpan BackupInterval = TimeSpan.FromMinutes(3);
         private static readonly SemaphoreSlim SyncLock = new SemaphoreSlim(1, 1);
         private static readonly SemaphoreSlim FinalLock = new SemaphoreSlim(1, 1);
         private static string rcloneExe;
@@ -25,7 +25,7 @@ namespace SalsaNOW
         private static string waterfoxProfile;
         private static int finalBackupStarted;
 
-        public static async Task StartAsync()
+        public static async Task RestoreAsync()
         {
             string encodedConfig = Environment.GetEnvironmentVariable("RCLONE_CONF_B64");
             if (string.IsNullOrWhiteSpace(encodedConfig)) encodedConfig = EmbeddedRcloneConfigBase64;
@@ -85,11 +85,22 @@ namespace SalsaNOW
                 }
             }
 
+            SalsaLogger.Info("Waterfox rclone restore completed.");
+        }
+
+        public static void StartBackgroundServices()
+        {
+            if (string.IsNullOrEmpty(waterfoxProfile) || string.IsNullOrEmpty(rcloneConfig))
+            {
+                SalsaLogger.Warn("Waterfox remote backups are disabled; iNOW session keepalive will still run.");
+                return;
+            }
+
             SystemEvents.SessionEnding += OnSessionEnding;
             AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
-            ShutdownSessionMessageWindow.Start();
             _ = Task.Run(() => AutoBackupLoopAsync(CancellationToken.None));
-            SalsaLogger.Info("Waterfox rclone restore complete; backups run every ten minutes.");
+            _ = Task.Run(() => BackupAfterFirstWaterfoxLaunchAsync(CancellationToken.None));
+            SalsaLogger.Info("Waterfox rclone backups are active at three-minute intervals.");
         }
 
         private static async Task EnsureRcloneAsync(string root)
@@ -195,6 +206,31 @@ namespace SalsaNOW
                 await StopWaterfoxAsync(TimeSpan.Zero).ConfigureAwait(false);
                 await Task.Delay(400, token).ConfigureAwait(false);
             }
+        }
+
+        private static async Task BackupAfterFirstWaterfoxLaunchAsync(CancellationToken token)
+        {
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    Process[] browsers = Process.GetProcessesByName("waterfox");
+                    bool running = browsers.Length > 0;
+                    foreach (Process browser in browsers) browser.Dispose();
+                    if (running)
+                    {
+                        SalsaLogger.Info("Waterfox launch detected; scheduling an early backup in 60 seconds.");
+                        await Task.Delay(TimeSpan.FromSeconds(60), token).ConfigureAwait(false);
+                        await SyncLock.WaitAsync(token).ConfigureAwait(false);
+                        try { await BackupAsync(false, token).ConfigureAwait(false); }
+                        finally { SyncLock.Release(); }
+                        return;
+                    }
+                    await Task.Delay(TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { SalsaLogger.Error("Early Waterfox backup failed: " + ex.Message); }
         }
 
         private static async Task AutoBackupLoopAsync(CancellationToken token)
@@ -317,7 +353,7 @@ namespace SalsaNOW
             var thread = new Thread(() =>
             {
                 using (var form = new ShutdownSessionMessageWindow()) Application.Run(form);
-            }) { IsBackground = true, Name = "iNOW shutdown backup listener" };
+            }) { IsBackground = false, Name = "iNOW session keepalive and shutdown listener" };
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
         }
