@@ -109,6 +109,9 @@ namespace SalsaNOW
             try { await RcloneBrowserBackupService.RestoreAsync(); }
             catch (Exception ex) { SalsaLogger.Error("rclone browser restore could not start: " + ex.Message); }
 
+            // ShareX setup runs in the background after ZNOW and Waterfox restore are complete.
+            _ = Task.Run(() => ShareXPortableSetup.InstallAndLaunchAsync());
+
             // ManualBats is copied by RestoreAsync when cloud configuration is available. Download
             // the Roblox installer immediately afterward, but never run it during startup.
             await RcloneBrowserBackupService.DownloadRobloxInstallerAsync();
