@@ -98,6 +98,7 @@ namespace SalsaNOW
                         if (Directory.Exists(waterfoxProfile)) Directory.Delete(waterfoxProfile, true);
                         Directory.CreateDirectory(waterfoxProfile);
                         ZipFile.ExtractToDirectory(archivePath, waterfoxProfile);
+                        EnforceRestoredWaterfoxProfile(waterfoxProfile);
                     }
                     finally
                     {
@@ -257,6 +258,96 @@ namespace SalsaNOW
             return paths.FirstOrDefault(File.Exists);
         }
 
+        private static void EnforceRestoredWaterfoxProfile(string profilePath)
+        {
+            try
+            {
+                string profilesRoot = Path.GetDirectoryName(profilePath);
+                string profileName = Path.GetFileName(profilePath);
+                string relativeProfile = "Profiles/" + profileName;
+                foreach (string extraProfile in Directory.GetDirectories(profilesRoot, "*.68-edition-default"))
+                {
+                    try
+                    {
+                        Directory.Delete(extraProfile, true);
+                        SalsaLogger.Info("Removed unused Waterfox 68-edition profile: " + extraProfile);
+                    }
+                    catch (Exception ex) { SalsaLogger.Warn("Could not remove unused Waterfox profile " + extraProfile + ": " + ex.Message); }
+                }
+
+                string profilesIni = Path.Combine(Path.GetDirectoryName(profilesRoot), "profiles.ini");
+                var lines = File.Exists(profilesIni)
+                    ? File.ReadAllLines(profilesIni).ToList()
+                    : new System.Collections.Generic.List<string>();
+                var output = new System.Collections.Generic.List<string>();
+                var section = new System.Collections.Generic.List<string>();
+                bool hasRestoredDefaultProfile = false;
+                Action flushSection = () =>
+                {
+                    if (section.Count == 0) return;
+                    string header = section[0].Trim();
+                    bool isProfile = header.StartsWith("[Profile", StringComparison.OrdinalIgnoreCase);
+                    bool isInstall = header.StartsWith("[Install", StringComparison.OrdinalIgnoreCase);
+                    bool isRestoredProfile = false;
+                    bool obsoleteProfile = false;
+                    for (int i = 1; i < section.Count; i++)
+                    {
+                        string line = section[i].Trim();
+                        if (!line.StartsWith("Path=", StringComparison.OrdinalIgnoreCase)) continue;
+                        string path = line.Substring(line.IndexOf('=') + 1).Replace('\\', '/').TrimStart('/');
+                        if (path.Equals(relativeProfile, StringComparison.OrdinalIgnoreCase)) isRestoredProfile = true;
+                        if (isProfile && path.EndsWith(".68-edition-default", StringComparison.OrdinalIgnoreCase)) obsoleteProfile = true;
+                    }
+                    if (obsoleteProfile) return;
+                    if (isProfile && isRestoredProfile) hasRestoredDefaultProfile = true;
+                    bool defaultWritten = false;
+                    for (int i = 0; i < section.Count; i++)
+                    {
+                        string line = section[i];
+                        if (i > 0 && line.TrimStart().StartsWith("Default=", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (isInstall)
+                            {
+                                output.Add("Default=" + relativeProfile);
+                                defaultWritten = true;
+                            }
+                            else if (isProfile)
+                            {
+                                output.Add("Default=" + (isRestoredProfile ? "1" : "0"));
+                                defaultWritten = true;
+                            }
+                            else output.Add(line);
+                        }
+                        else output.Add(line);
+                    }
+                    if (isInstall && !defaultWritten) output.Add("Default=" + relativeProfile);
+                    if (isProfile && isRestoredProfile && !defaultWritten) output.Add("Default=1");
+                };
+
+                foreach (string line in lines)
+                {
+                    if (line.TrimStart().StartsWith("[", StringComparison.Ordinal) && section.Count > 0)
+                    {
+                        flushSection();
+                        section.Clear();
+                    }
+                    section.Add(line);
+                }
+                flushSection();
+                if (!hasRestoredDefaultProfile)
+                {
+                    output.Add("[Profile0]");
+                    output.Add("Name=default-release");
+                    output.Add("IsRelative=1");
+                    output.Add("Path=" + relativeProfile);
+                    output.Add("Default=1");
+                }
+                File.WriteAllLines(profilesIni, output);
+                SalsaLogger.Info("Waterfox profiles.ini now selects " + relativeProfile + " as the default profile.");
+            }
+            catch (Exception ex) { SalsaLogger.Warn("Could not enforce the restored Waterfox profile as default: " + ex.Message); }
+        }
+
         private static string FindNewestDefaultRelease(string profiles)
         {
             try
@@ -361,6 +452,13 @@ namespace SalsaNOW
                 EnsureStagedRecoverySessionStore(waterfoxProfile, stageDirectory);
                 RemoveStorageOriginCaches(stageDirectory);
                 ZipFile.CreateFromDirectory(stageDirectory, archivePath, CompressionLevel.Fastest, false);
+                const long minimumSafeArchiveSize = 5L * 1024 * 1024;
+                long stagedArchiveSize = new FileInfo(archivePath).Length;
+                if (stagedArchiveSize < minimumSafeArchiveSize)
+                {
+                    SalsaLogger.Warn("Skipping Waterfox upload because the staged archive is smaller than 5 MB; the existing Google Drive backup will not be touched.");
+                    return;
+                }
 
                 SalsaLogger.Info(final ? "Uploading archived final Waterfox profile." : "Uploading archived periodic Waterfox profile.");
                 await RunRcloneAsync(new[] { "delete", Remote, "--config", rcloneConfig, "--drive-use-trash=false" },
@@ -382,6 +480,9 @@ namespace SalsaNOW
             foreach (string file in Directory.GetFiles(sourceDirectory))
             {
                 string fileName = Path.GetFileName(file);
+                if (fileName.Equals("parent.lock", StringComparison.OrdinalIgnoreCase) ||
+                    fileName.Equals(".parentlock", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 if (!includeSqliteJournalFiles &&
                     (fileName.EndsWith(".sqlite-wal", StringComparison.OrdinalIgnoreCase) ||
                      fileName.EndsWith(".sqlite-shm", StringComparison.OrdinalIgnoreCase)))
