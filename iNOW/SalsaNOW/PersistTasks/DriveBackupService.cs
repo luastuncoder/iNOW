@@ -76,7 +76,7 @@ namespace SalsaNOW
                     TimeSpan.FromMinutes(20), CancellationToken.None).ConfigureAwait(false);
                 SalsaLogger.Info("WaterfoxProfile.zip download completed.");
 
-                // Verify the archive is readable before deleting the current local profile.
+                // Validate every archived path before copying files into any local profile.
                 using (ZipArchive archive = ZipFile.OpenRead(archivePath))
                 {
                     foreach (ZipArchiveEntry entry in archive.Entries)
@@ -88,25 +88,36 @@ namespace SalsaNOW
                     }
                 }
 
-                SalsaLogger.Info("Extracting WaterfoxProfile.zip into the default-release profile.");
+                SalsaLogger.Info("Extracting WaterfoxProfile.zip to a temporary folder and applying its profile contents to every local profile.");
                 await StopWaterfoxAsync(TimeSpan.Zero);
+                string extractionRoot = Path.Combine(Path.GetTempPath(), "WaterfoxRestore-" + Guid.NewGuid().ToString("N"));
                 using (var restoreGuard = new CancellationTokenSource())
                 {
                     Task guard = Task.Run(() => PreventWaterfoxDuringRestoreAsync(restoreGuard.Token));
                     try
                     {
-                        if (Directory.Exists(waterfoxProfile)) Directory.Delete(waterfoxProfile, true);
-                        Directory.CreateDirectory(waterfoxProfile);
-                        ZipFile.ExtractToDirectory(archivePath, waterfoxProfile);
-                        EnforceRestoredWaterfoxProfile(waterfoxProfile);
+                        Directory.CreateDirectory(extractionRoot);
+                        ZipFile.ExtractToDirectory(archivePath, extractionRoot);
+                        string placesPath = Path.Combine(extractionRoot, "places.sqlite");
+                        if (!File.Exists(placesPath))
+                            placesPath = Directory.GetFiles(extractionRoot, "places.sqlite", SearchOption.AllDirectories)
+                                .OrderBy(path => path.Length).FirstOrDefault();
+                        if (string.IsNullOrEmpty(placesPath))
+                            throw new InvalidDataException("WaterfoxProfile.zip does not contain places.sqlite.");
+                        string restoredContents = Path.GetDirectoryName(placesPath);
+                        WriteWaterfoxStartupPreferences(restoredContents);
+                        CopyRestoredContentsToAllProfiles(restoredContents);
+                        waterfoxProfile = FindLargestWaterfoxProfile() ?? waterfoxProfile;
                     }
                     finally
                     {
                         restoreGuard.Cancel();
                         try { await guard.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                        try { if (Directory.Exists(extractionRoot)) Directory.Delete(extractionRoot, true); }
+                        catch (Exception ex) { SalsaLogger.Warn("Could not clean Waterfox restore staging folder: " + ex.Message); }
                     }
                 }
-                SalsaLogger.Info("Waterfox profile archive restored into " + waterfoxProfile);
+                SalsaLogger.Info("Waterfox profile archive restored into every local profile folder.");
             }
             catch (Exception ex)
             {
@@ -130,10 +141,24 @@ namespace SalsaNOW
 
         private static void WriteWaterfoxStartupPreferences()
         {
-            if (string.IsNullOrEmpty(waterfoxProfile) || !Directory.Exists(waterfoxProfile)) return;
+            string profilesRoot = GetWaterfoxProfilesRoot();
+            if (Directory.Exists(profilesRoot))
+            {
+                foreach (string profile in Directory.GetDirectories(profilesRoot))
+                    WriteWaterfoxStartupPreferences(profile);
+            }
+            else if (!string.IsNullOrEmpty(waterfoxProfile))
+            {
+                WriteWaterfoxStartupPreferences(waterfoxProfile);
+            }
+        }
+
+        private static void WriteWaterfoxStartupPreferences(string profileDirectory)
+        {
+            if (string.IsNullOrEmpty(profileDirectory) || !Directory.Exists(profileDirectory)) return;
             try
             {
-                string userJsPath = Path.Combine(waterfoxProfile, "user.js");
+                string userJsPath = Path.Combine(profileDirectory, "user.js");
                 var lines = new System.Collections.Generic.List<string>();
                 if (File.Exists(userJsPath)) lines.AddRange(File.ReadAllLines(userJsPath));
                 lines.RemoveAll(line =>
@@ -147,9 +172,55 @@ namespace SalsaNOW
                 lines.Add("user_pref(\"browser.startup.page\", 3);");
                 lines.Add("user_pref(\"browser.tabs.warnOnClose\", false);");
                 File.WriteAllLines(userJsPath, lines);
-                SalsaLogger.Info("Waterfox user.js configured to restore previous tabs and allow graceful shutdown.");
+                SalsaLogger.Info("Waterfox user.js configured for " + profileDirectory + ".");
             }
             catch (Exception ex) { SalsaLogger.Error("Could not update Waterfox user.js preferences: " + ex); }
+        }
+
+        private static void CopyRestoredContentsToAllProfiles(string restoredContents)
+        {
+            string profilesRoot = GetWaterfoxProfilesRoot();
+            Directory.CreateDirectory(profilesRoot);
+            string[] profiles = Directory.GetDirectories(profilesRoot);
+            if (profiles.Length == 0)
+            {
+                if (string.IsNullOrEmpty(waterfoxProfile))
+                    throw new DirectoryNotFoundException("Waterfox created no profile folders to restore.");
+                Directory.CreateDirectory(waterfoxProfile);
+                profiles = new[] { waterfoxProfile };
+            }
+
+            foreach (string profile in profiles)
+            {
+                foreach (string file in Directory.GetFiles(profile)) File.Delete(file);
+                foreach (string directory in Directory.GetDirectories(profile)) Directory.Delete(directory, true);
+                CopyDirectoryContents(restoredContents, profile);
+                SalsaLogger.Info("Restored Waterfox profile contents into " + profile);
+            }
+        }
+
+        private static void CopyDirectoryContents(string sourceDirectory, string targetDirectory)
+        {
+            foreach (string file in Directory.GetFiles(sourceDirectory))
+            {
+                string name = Path.GetFileName(file);
+                if (name.Equals("parent.lock", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals(".parentlock", StringComparison.OrdinalIgnoreCase)) continue;
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                File.Copy(file, Path.Combine(targetDirectory, name), true);
+            }
+            foreach (string directory in Directory.GetDirectories(sourceDirectory))
+            {
+                if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) continue;
+                string target = Path.Combine(targetDirectory, Path.GetFileName(directory));
+                Directory.CreateDirectory(target);
+                CopyDirectoryContents(directory, target);
+            }
+        }
+
+        private static string GetWaterfoxProfilesRoot()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Waterfox", "Profiles");
         }
 
         public static void StartBackgroundServices()
@@ -258,94 +329,22 @@ namespace SalsaNOW
             return paths.FirstOrDefault(File.Exists);
         }
 
-        private static void EnforceRestoredWaterfoxProfile(string profilePath)
+        private static string FindLargestWaterfoxProfile()
         {
+            string profiles = GetWaterfoxProfilesRoot();
             try
             {
-                string profilesRoot = Path.GetDirectoryName(profilePath);
-                string profileName = Path.GetFileName(profilePath);
-                string relativeProfile = "Profiles/" + profileName;
-                foreach (string extraProfile in Directory.GetDirectories(profilesRoot, "*.68-edition-default"))
-                {
-                    try
+                if (!Directory.Exists(profiles)) return null;
+                return Directory.GetDirectories(profiles)
+                    .OrderByDescending(profile =>
                     {
-                        Directory.Delete(extraProfile, true);
-                        SalsaLogger.Info("Removed unused Waterfox 68-edition profile: " + extraProfile);
-                    }
-                    catch (Exception ex) { SalsaLogger.Warn("Could not remove unused Waterfox profile " + extraProfile + ": " + ex.Message); }
-                }
-
-                string profilesIni = Path.Combine(Path.GetDirectoryName(profilesRoot), "profiles.ini");
-                var lines = File.Exists(profilesIni)
-                    ? File.ReadAllLines(profilesIni).ToList()
-                    : new System.Collections.Generic.List<string>();
-                var output = new System.Collections.Generic.List<string>();
-                var section = new System.Collections.Generic.List<string>();
-                bool hasRestoredDefaultProfile = false;
-                Action flushSection = () =>
-                {
-                    if (section.Count == 0) return;
-                    string header = section[0].Trim();
-                    bool isProfile = header.StartsWith("[Profile", StringComparison.OrdinalIgnoreCase);
-                    bool isInstall = header.StartsWith("[Install", StringComparison.OrdinalIgnoreCase);
-                    bool isRestoredProfile = false;
-                    bool obsoleteProfile = false;
-                    for (int i = 1; i < section.Count; i++)
-                    {
-                        string line = section[i].Trim();
-                        if (!line.StartsWith("Path=", StringComparison.OrdinalIgnoreCase)) continue;
-                        string path = line.Substring(line.IndexOf('=') + 1).Replace('\\', '/').TrimStart('/');
-                        if (path.Equals(relativeProfile, StringComparison.OrdinalIgnoreCase)) isRestoredProfile = true;
-                        if (isProfile && path.EndsWith(".68-edition-default", StringComparison.OrdinalIgnoreCase)) obsoleteProfile = true;
-                    }
-                    if (obsoleteProfile) return;
-                    if (isProfile && isRestoredProfile) hasRestoredDefaultProfile = true;
-                    bool defaultWritten = false;
-                    for (int i = 0; i < section.Count; i++)
-                    {
-                        string line = section[i];
-                        if (i > 0 && line.TrimStart().StartsWith("Default=", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (isInstall)
-                            {
-                                output.Add("Default=" + relativeProfile);
-                                defaultWritten = true;
-                            }
-                            else if (isProfile)
-                            {
-                                output.Add("Default=" + (isRestoredProfile ? "1" : "0"));
-                                defaultWritten = true;
-                            }
-                            else output.Add(line);
-                        }
-                        else output.Add(line);
-                    }
-                    if (isInstall && !defaultWritten) output.Add("Default=" + relativeProfile);
-                    if (isProfile && isRestoredProfile && !defaultWritten) output.Add("Default=1");
-                };
-
-                foreach (string line in lines)
-                {
-                    if (line.TrimStart().StartsWith("[", StringComparison.Ordinal) && section.Count > 0)
-                    {
-                        flushSection();
-                        section.Clear();
-                    }
-                    section.Add(line);
-                }
-                flushSection();
-                if (!hasRestoredDefaultProfile)
-                {
-                    output.Add("[Profile0]");
-                    output.Add("Name=default-release");
-                    output.Add("IsRelative=1");
-                    output.Add("Path=" + relativeProfile);
-                    output.Add("Default=1");
-                }
-                File.WriteAllLines(profilesIni, output);
-                SalsaLogger.Info("Waterfox profiles.ini now selects " + relativeProfile + " as the default profile.");
+                        string places = Path.Combine(profile, "places.sqlite");
+                        return File.Exists(places) ? new FileInfo(places).Length : 0L;
+                    })
+                    .ThenByDescending(Directory.GetLastWriteTimeUtc)
+                    .FirstOrDefault();
             }
-            catch (Exception ex) { SalsaLogger.Warn("Could not enforce the restored Waterfox profile as default: " + ex.Message); }
+            catch (Exception ex) { SalsaLogger.Warn("Could not inspect Waterfox profiles for backup selection: " + ex.Message); return null; }
         }
 
         private static string FindNewestDefaultRelease(string profiles)
@@ -433,7 +432,9 @@ namespace SalsaNOW
 
         private static async Task BackupAsync(bool final, CancellationToken token)
         {
-            if (string.IsNullOrEmpty(waterfoxProfile) || !Directory.Exists(waterfoxProfile)) return;
+            string profileToBackup = FindLargestWaterfoxProfile() ?? waterfoxProfile;
+            if (string.IsNullOrEmpty(profileToBackup) || !Directory.Exists(profileToBackup)) return;
+            waterfoxProfile = profileToBackup;
             if (final)
             {
                 await StopWaterfoxAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
@@ -448,8 +449,8 @@ namespace SalsaNOW
                 if (Directory.Exists(stageDirectory)) Directory.Delete(stageDirectory, true);
                 TryDeleteFile(archivePath);
                 Directory.CreateDirectory(stageDirectory);
-                CopyProfileTree(waterfoxProfile, stageDirectory, includeSqliteJournalFiles: final);
-                EnsureStagedRecoverySessionStore(waterfoxProfile, stageDirectory);
+                CopyProfileTree(profileToBackup, stageDirectory, includeSqliteJournalFiles: final);
+                EnsureStagedRecoverySessionStore(profileToBackup, stageDirectory);
                 RemoveStorageOriginCaches(stageDirectory);
                 ZipFile.CreateFromDirectory(stageDirectory, archivePath, CompressionLevel.Fastest, false);
                 const long minimumSafeArchiveSize = 5L * 1024 * 1024;
