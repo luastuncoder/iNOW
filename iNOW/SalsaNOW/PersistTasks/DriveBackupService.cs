@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -24,6 +25,70 @@ namespace SalsaNOW
         private static string rcloneConfig;
         private static string waterfoxProfile;
         private static int finalBackupStarted;
+
+        public static async Task DownloadRobloxInstallerAsync()
+        {
+            const string installerUrl = "https://www.roblox.com/download/client?os=win&renderingPlatform=nextjs";
+            string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            string installerPath = Path.Combine(downloads, "RobloxPlayerInstaller.exe");
+            string temporaryPath = installerPath + ".download";
+            if (File.Exists(installerPath))
+            {
+                SalsaLogger.Info("Roblox installer already exists; skipping download: " + installerPath);
+                return;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(downloads);
+                SalsaLogger.Info("Roblox installer download started.");
+                using (var handler = new HttpClientHandler { AllowAutoRedirect = true })
+                using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(15) })
+                using (HttpResponseMessage response = await client.GetAsync(installerUrl, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                {
+                    response.EnsureSuccessStatusCode();
+                    long? expectedLength = response.Content.Headers.ContentLength;
+                    using (Stream source = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    using (var destination = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
+                    {
+                        byte[] buffer = new byte[81920];
+                        long downloaded = 0;
+                        int read;
+                        int lastPercent = -1;
+                        while ((read = await source.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+                        {
+                            await destination.WriteAsync(buffer, 0, read).ConfigureAwait(false);
+                            downloaded += read;
+                            if (expectedLength.HasValue && expectedLength.Value > 0)
+                            {
+                                int percent = (int)(downloaded * 100 / expectedLength.Value);
+                                if (percent >= lastPercent + 10 || percent == 100)
+                                {
+                                    lastPercent = percent;
+                                    SalsaLogger.Info("Roblox installer download progress: " + percent + "%.");
+                                }
+                            }
+                        }
+                        await destination.FlushAsync().ConfigureAwait(false);
+                        if (downloaded == 0) throw new InvalidDataException("Roblox installer download was empty.");
+                    }
+                }
+
+                if (File.Exists(installerPath))
+                {
+                    TryDeleteFile(temporaryPath);
+                    SalsaLogger.Info("Roblox installer appeared during download; preserving the existing file and skipping replacement.");
+                    return;
+                }
+                File.Move(temporaryPath, installerPath);
+                SalsaLogger.Info("Roblox installer download completed: " + installerPath + " (" + new FileInfo(installerPath).Length + " bytes). It was not executed.");
+            }
+            catch (Exception ex)
+            {
+                TryDeleteFile(temporaryPath);
+                SalsaLogger.Warn("Roblox installer download failed: " + ex.Message);
+            }
+        }
 
         public static async Task RestoreAsync()
         {
