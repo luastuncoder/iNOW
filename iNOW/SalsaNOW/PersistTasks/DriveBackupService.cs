@@ -228,10 +228,32 @@ namespace SalsaNOW
 
         private static string FindWaterfoxExecutable()
         {
-            string[] paths = {
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Waterfox", "waterfox.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Waterfox", "waterfox.exe")
+            var paths = new System.Collections.Generic.List<string>
+            {
+                @"I:\Apps\SalsaNOW\Waterfox\waterfox.exe"
             };
+            try
+            {
+                string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string shortcut = Path.Combine(userProfile, "Desktop", "Waterfox.lnk");
+                if (!File.Exists(shortcut))
+                    shortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Waterfox.lnk");
+                if (File.Exists(shortcut))
+                {
+                    Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                    if (shellType != null)
+                    {
+                        dynamic shell = Activator.CreateInstance(shellType);
+                        dynamic link = shell.CreateShortcut(shortcut);
+                        string target = link.TargetPath as string;
+                        if (!string.IsNullOrWhiteSpace(target)) paths.Add(target);
+                        if (shell != null) System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+                    }
+                }
+            }
+            catch (Exception ex) { SalsaLogger.Warn("Could not resolve the Waterfox desktop shortcut: " + ex.Message); }
+            paths.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Waterfox", "waterfox.exe"));
+            paths.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Waterfox", "waterfox.exe"));
             return paths.FirstOrDefault(File.Exists);
         }
 

@@ -29,6 +29,13 @@ namespace SalsaNOW
         private static string currentPath = Directory.GetCurrentDirectory();
         private static readonly CancellationTokenSource cts = new CancellationTokenSource();
         private static string customAppsJsonPath = null;
+        private const int SwHide = 0;
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetConsoleWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         [STAThread]
         static async Task Main(string[] args)
@@ -38,7 +45,7 @@ namespace SalsaNOW
             if (await BackupsApp.HandleCommandLineAsync(args)) return;
 
             string appTitle = "iNOW customizations for ZNOW V" + CurrentVersion();
-            Console.Title = appTitle;
+            Console.Title = "iNOW";
             for (int i = 0; i < args.Length; i++)
             {
                 if ((args[i] == "--apps-json" || args[i] == "-a") && i + 1 < args.Length)
@@ -78,6 +85,7 @@ namespace SalsaNOW
             // The only non-ZNOW work before this barrier is environment sanitation needed so ZNOW
             // does not inherit Steam's injected variables. No legacy directory.json lookup occurs.
             bool znowUpdaterStarted = await TryStartBundledZnowUpdaterAsync();
+            Console.Title = "iNOW";
             if (!znowUpdaterStarted)
             {
                 SalsaLogger.Warn("ZNOWUpdater could not be started; using iNOW's legacy fallback startup.");
@@ -107,7 +115,7 @@ namespace SalsaNOW
 
             // Keep Lively setup asynchronous, but only start it after ZNOW and Waterfox restore.
             Task dotNetInstall = DotNetInstaller.StartDotNetInstallAsync(cts.Token);
-            _ = Task.Run(async () =>
+            Task livelySetup = Task.Run(async () =>
             {
                 try
                 {
@@ -153,6 +161,11 @@ namespace SalsaNOW
             {
                 SalsaLogger.Info("ZNOW owns core startup and the desktop shell; iNOW legacy core startup is suppressed.");
             }
+
+            await livelySetup;
+            Console.WriteLine("[+] All iNOW customizations complete! Running silently in background...");
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            ShowWindow(GetConsoleWindow(), SwHide);
 
             // This keeps the async entry point alive as well; the foreground hidden window is a
             // second process-lifetime anchor and pumps WM_QUERYENDSESSION for the final backup.

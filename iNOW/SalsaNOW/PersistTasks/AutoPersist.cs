@@ -154,51 +154,11 @@ namespace SalsaNOW
             }
         }
 
-        // Sets up directory junctions so that the given paths persist on gfn
-        public static async Task SetupGameSavesAsync(string globalDirectory)
+        // The remote GameSavesPaths.json lookup is no longer available, so avoid the dead request.
+        public static Task SetupGameSavesAsync(string globalDirectory)
         {
-            try
-            {
-                SalsaLogger.Info("Setting up Cloud Save directory junctions...");
-                string json;
-                using (var wc = new WebClient()) json = await wc.DownloadStringTaskAsync("https://salsanowfiles.work/jsons/GameSavesPaths.json");
-                var savePaths = JsonConvert.DeserializeObject<GamesSavePaths>(json);
-                string savesRoot = Path.Combine(globalDirectory, "Game Saves");
-                Directory.CreateDirectory(savesRoot);
-
-                foreach (var dir in savePaths.paths)
-                {
-                    string crafted = Path.Combine(savesRoot, Path.GetFileName(dir));
-                    Directory.CreateDirectory(crafted);
-
-                    // Bring any first-session data into persistent storage before removing/replacing the
-                    // transient folder. This applies to every configured save path, not just Steam artwork.
-                    if (Directory.Exists(dir))
-                    {
-                        if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
-                        {
-                            SalsaLogger.Info("Save path is already a junction; leaving it untouched: " + dir);
-                            continue;
-                        }
-                        PersistExistingFolderContents(dir, crafted);
-                    }
-
-                    string parent = Path.GetDirectoryName(dir);
-                    if (!string.IsNullOrEmpty(parent))
-                        Directory.CreateDirectory(parent);
-
-                    if (dir.Contains(@"C:\Users\Public\Documents"))
-                    {
-                        await HandlePublicDocs(dir, crafted);
-                    }
-                    else
-                    {
-                        ReplaceWithJunction(dir, crafted);
-                    }
-                }
-                SalsaLogger.Info("Cloud Save junctions successfully created.");
-            }
-            catch (Exception ex) { SalsaLogger.Error($"Game Saves Setup Error: {ex.Message}"); }
+            SalsaLogger.Info("Game Save junction setup skipped; remote GameSavesPaths lookup is disabled.");
+            return Task.CompletedTask;
         }
 
         private static async Task HandlePublicDocs(string dir, string crafted)

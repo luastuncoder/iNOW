@@ -64,7 +64,7 @@
     <Prefer32Bit>false</Prefer32Bit>
   </PropertyGroup>
   <PropertyGroup>
-    <ApplicationIcon>SalsaNOWLimeIcon.ico</ApplicationIcon>
+    <ApplicationIcon>ino.ico</ApplicationIcon>
   </PropertyGroup>
   <PropertyGroup>
     <ManifestCertificateThumbprint>D2BF9ECEF0B3C81B60FDC7D236092F99F3258D99</ManifestCertificateThumbprint>
