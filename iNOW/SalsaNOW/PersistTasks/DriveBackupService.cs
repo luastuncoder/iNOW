@@ -137,9 +137,19 @@ namespace SalsaNOW
             try
             {
                 SalsaLogger.Info("WaterfoxProfile.zip download started from " + Remote);
-                await RunRcloneAsync(new[] { "copyto", Remote + "/WaterfoxProfile.zip", archivePath, "--config", rcloneConfig },
-                    TimeSpan.FromMinutes(20), CancellationToken.None).ConfigureAwait(false);
-                SalsaLogger.Info("WaterfoxProfile.zip download completed.");
+                try
+                {
+                    await RunRcloneAsync(new[] { "copyto", Remote + "/WaterfoxProfile.zip", archivePath, "--config", rcloneConfig },
+                        TimeSpan.FromMinutes(20), CancellationToken.None).ConfigureAwait(false);
+                    SalsaLogger.Info("WaterfoxProfile.zip download completed from the active archive.");
+                }
+                catch (Exception primaryDownloadError)
+                {
+                    SalsaLogger.Warn("Could not download the active Waterfox archive; trying the staged .new.zip fallback: " + primaryDownloadError.Message);
+                    await RunRcloneAsync(new[] { "copyto", Remote + "/WaterfoxProfile.new.zip", archivePath, "--config", rcloneConfig },
+                        TimeSpan.FromMinutes(20), CancellationToken.None).ConfigureAwait(false);
+                    SalsaLogger.Info("WaterfoxProfile.zip download completed from the staged .new.zip fallback.");
+                }
 
                 // Validate every archived path before copying files into any local profile.
                 using (ZipArchive archive = ZipFile.OpenRead(archivePath))
@@ -520,17 +530,32 @@ namespace SalsaNOW
                 ZipFile.CreateFromDirectory(stageDirectory, archivePath, CompressionLevel.Fastest, false);
                 const long minimumSafeArchiveSize = 5L * 1024 * 1024;
                 long stagedArchiveSize = new FileInfo(archivePath).Length;
-                if (stagedArchiveSize < minimumSafeArchiveSize)
+                if (stagedArchiveSize <= minimumSafeArchiveSize)
                 {
-                    SalsaLogger.Warn("Skipping Waterfox upload because the staged archive is smaller than 5 MB; the existing Google Drive backup will not be touched.");
+                    SalsaLogger.Warn("Skipping Waterfox upload because the staged archive is not larger than 5 MB; the existing Google Drive backup will not be touched.");
                     return;
                 }
 
-                SalsaLogger.Info(final ? "Uploading archived final Waterfox profile." : "Uploading archived periodic Waterfox profile.");
-                await RunRcloneAsync(new[] { "delete", Remote, "--config", rcloneConfig, "--drive-use-trash=false" },
-                    TimeSpan.FromMinutes(5), token).ConfigureAwait(false);
-                await RunRcloneAsync(new[] { "copyto", archivePath, Remote + "/WaterfoxProfile.zip", "--config", rcloneConfig,
+                string stagedRemote = Remote + "/WaterfoxProfile.new.zip";
+                string activeRemote = Remote + "/WaterfoxProfile.zip";
+                SalsaLogger.Info(final ? "Uploading archived final Waterfox profile to the staged remote file." : "Uploading archived periodic Waterfox profile to the staged remote file.");
+                await RunRcloneAsync(new[] { "copyto", archivePath, stagedRemote, "--config", rcloneConfig,
                     "--drive-chunk-size", "128M" }, TimeSpan.FromMinutes(final ? 20 : 10), token).ConfigureAwait(false);
+
+                try
+                {
+                    await RunRcloneAsync(new[] { "deletefile", activeRemote, "--config", rcloneConfig, "--drive-use-trash=false" },
+                        TimeSpan.FromMinutes(5), token).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    if (!IsRemoteFileMissingError(ex)) throw;
+                    SalsaLogger.Info("No previous WaterfoxProfile.zip was present to delete; promoting the staged archive.");
+                }
+
+                await RunRcloneAsync(new[] { "moveto", stagedRemote, activeRemote, "--config", rcloneConfig },
+                    TimeSpan.FromMinutes(5), token).ConfigureAwait(false);
+                SalsaLogger.Info("Waterfox staged archive promoted to the active Google Drive backup.");
             }
             finally
             {
@@ -623,6 +648,14 @@ namespace SalsaNOW
                 string cacheDirectory = Path.Combine(originDirectory, "cache");
                 if (Directory.Exists(cacheDirectory)) Directory.Delete(cacheDirectory, true);
             }
+        }
+
+        private static bool IsRemoteFileMissingError(Exception exception)
+        {
+            string message = exception == null ? string.Empty : exception.ToString().ToLowerInvariant();
+            return message.Contains("not found") || message.Contains("doesn't exist") ||
+                   message.Contains("does not exist") || message.Contains("no such file") ||
+                   message.Contains("object not found");
         }
 
         private static void TryDeleteFile(string path)
