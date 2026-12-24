@@ -208,16 +208,17 @@ namespace SalsaNOW
                     File.Move(temporaryPath, updaterPath);
                 }
 
-                using (Process updater = StartDetachedUpdater(updaterPath, updaterDirectory))
+                int updaterProcessId = StartDetachedUpdater(updaterPath, updaterDirectory);
+                if (updaterProcessId <= 0) throw new InvalidOperationException("Windows did not start ZNOWUpdater.exe.");
+                launched = true;
+                SalsaLogger.Info("Started detached ZNOWUpdater.exe (PID " + updaterProcessId + "); waiting for it to exit.");
+                await WaitForUpdaterProcessExitAsync(updaterProcessId);
+                try { await WaitForZnowSetupToSettleAsync(); }
+                catch (Exception ex)
                 {
-                    if (updater == null) throw new InvalidOperationException("Windows did not start ZNOWUpdater.exe.");
-                    launched = true;
-                    SalsaLogger.Info("Started detached ZNOWUpdater.exe; waiting for its update/launch routine to exit.");
-                    await Task.Run(() => updater.WaitForExit());
-                    SalsaLogger.Info("ZNOWUpdater.exe exited with code " + updater.ExitCode + ".");
-                    await WaitForZnowSetupToSettleAsync();
-                    return true;
+                    SalsaLogger.Warn("ZNOW readiness query failed; proceeding to iNOW customizations anyway: " + ex.Message);
                 }
+                return true;
             }
             catch (Exception ex)
             {
@@ -230,7 +231,7 @@ namespace SalsaNOW
         private const uint CreateBreakawayFromJob = 0x01000000;
         private const uint CreateNewProcessGroup = 0x00000200;
 
-        private static Process StartDetachedUpdater(string updaterPath, string workingDirectory)
+        private static int StartDetachedUpdater(string updaterPath, string workingDirectory)
         {
             var startup = new StartupInfo { cb = Marshal.SizeOf(typeof(StartupInfo)) };
             ProcessInformation processInfo;
@@ -243,7 +244,7 @@ namespace SalsaNOW
                 try
                 {
                     SalsaLogger.Info("Created ZNOWUpdater.exe with CREATE_BREAKAWAY_FROM_JOB.");
-                    return Process.GetProcessById(unchecked((int)processInfo.dwProcessId));
+                    return unchecked((int)processInfo.dwProcessId);
                 }
                 finally
                 {
@@ -254,12 +255,15 @@ namespace SalsaNOW
 
             int error = Marshal.GetLastWin32Error();
             SalsaLogger.Warn("CREATE_BREAKAWAY_FROM_JOB failed (Win32 " + error + "); retrying via UseShellExecute=true.");
-            return Process.Start(new ProcessStartInfo
+            Process fallback = Process.Start(new ProcessStartInfo
             {
                 FileName = updaterPath,
                 WorkingDirectory = workingDirectory,
                 UseShellExecute = true
             });
+            if (fallback == null) return 0;
+            try { return fallback.Id; }
+            finally { fallback.Dispose(); }
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -289,6 +293,33 @@ namespace SalsaNOW
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
+
+        private static async Task WaitForUpdaterProcessExitAsync(int processId)
+        {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(60);
+            while (DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    Process[] processes = Process.GetProcessesByName("ZNOWUpdater");
+                    bool running;
+                    try { running = processes.Any(process => process.Id == processId); }
+                    finally { foreach (Process process in processes) process.Dispose(); }
+                    if (!running)
+                    {
+                        SalsaLogger.Info("ZNOWUpdater.exe exited.");
+                        return;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SalsaLogger.Warn("Could not query ZNOWUpdater.exe; continuing with readiness barrier: " + ex.Message);
+                    return;
+                }
+                await Task.Delay(500);
+            }
+            SalsaLogger.Warn("ZNOWUpdater.exe wait timed out after 60 seconds; continuing with readiness barrier.");
+        }
 
         private static async Task WaitForZnowSetupToSettleAsync()
         {
