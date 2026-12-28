@@ -119,10 +119,11 @@ jobs:
 
       - name: Build Atelier Edition
         run: |
-          msbuild iNOW/SalsaNOW/SalsaNOW.csproj /m /p:Configuration=Release /p:Platform=AnyCPU /p:AssemblyName=iNOW-Atelier /p:AtelierBuild=true '/p:DefineConstants=TRACE;ATELIER' '/p:OutputPath=bin\Atelier\' '/p:IntermediateOutputPath=obj\Atelier\' /verbosity:minimal '/flp:logfile=msbuild-atelier.log;verbosity=normal'
+          msbuild iNOW/SalsaNOW/SalsaNOW.csproj /m /p:Configuration=Release /p:Platform=AnyCPU /p:AtelierBuild=true /verbosity:minimal '/flp:logfile=msbuild-atelier.log;verbosity=normal'
           $buildExit = $LASTEXITCODE
           if ($buildExit -ne 0) {
-            $errors = Select-String -Path msbuild-atelier.log -Pattern 'error [A-Z]{2,}[0-9]+|: error ' -Context 0,1
+            if (Test-Path msbuild-atelier.log) { Get-Content msbuild-atelier.log -Tail 100 }
+            $errors = Select-String -Path msbuild-atelier.log -Pattern 'error [A-Z]{2,}[0-9]+|: error ' -Context 0,1 -ErrorAction SilentlyContinue
             foreach ($item in $errors) { Write-Host "::error::$($item.Line)" }
             exit $buildExit
           }

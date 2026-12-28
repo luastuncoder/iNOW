@@ -63,6 +63,12 @@
     <WarningLevel>4</WarningLevel>
     <Prefer32Bit>false</Prefer32Bit>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(AtelierBuild)' == 'true'">
+    <AssemblyName>iNOW-Atelier</AssemblyName>
+    <DefineConstants>$(DefineConstants);ATELIER</DefineConstants>
+    <OutputPath>bin\Atelier\</OutputPath>
+    <IntermediateOutputPath>obj\Atelier\</IntermediateOutputPath>
+  </PropertyGroup>
   <PropertyGroup>
     <ApplicationIcon>ino.ico</ApplicationIcon>
   </PropertyGroup>
