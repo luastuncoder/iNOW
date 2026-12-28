@@ -117,12 +117,27 @@ jobs:
             exit $buildExit
           }
 
+      - name: Build Atelier Edition
+        run: |
+          msbuild iNOW/SalsaNOW/SalsaNOW.csproj /m /p:Configuration=Release /p:Platform=AnyCPU /p:AssemblyName=iNOW-Atelier /p:AtelierBuild=true '/p:DefineConstants=TRACE;ATELIER' '/p:OutputPath=bin\Atelier\' '/p:IntermediateOutputPath=obj\Atelier\' /verbosity:minimal '/flp:logfile=msbuild-atelier.log;verbosity=normal'
+          $buildExit = $LASTEXITCODE
+          if ($buildExit -ne 0) {
+            $errors = Select-String -Path msbuild-atelier.log -Pattern 'error [A-Z]{2,}[0-9]+|: error ' -Context 0,1
+            foreach ($item in $errors) { Write-Host "::error::$($item.Line)" }
+            exit $buildExit
+          }
+          $atelierBuild = 'iNOW/SalsaNOW/bin/Atelier/iNOW-Atelier.exe'
+          if (-not (Test-Path $atelierBuild)) { throw "Atelier executable not found: $atelierBuild" }
+          Copy-Item $atelierBuild 'iNOW/SalsaNOW/bin/Release/iNOW-Atelier.exe' -Force
+
       - name: Upload MSBuild log for diagnosis
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: iNOW-MSBuild-log
-          path: msbuild.log
+          path: |
+            msbuild.log
+            msbuild-atelier.log
           if-no-files-found: ignore
           retention-days: 14
 
@@ -142,10 +157,12 @@ jobs:
         shell: pwsh
         run: |
           $asset = 'iNOW/SalsaNOW/bin/Release/iNOW.exe'
+          $atelierAsset = 'iNOW/SalsaNOW/bin/Release/iNOW-Atelier.exe'
           if (-not (Test-Path $asset)) { throw "Built executable not found: $asset" }
+          if (-not (Test-Path $atelierAsset)) { throw "Built Atelier executable not found: $atelierAsset" }
           gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $env:RELEASE_TAG $asset `
+            gh release create $env:RELEASE_TAG $asset $atelierAsset `
               --repo $env:GITHUB_REPOSITORY `
               --target $env:GITHUB_SHA `
               --title "iNOW Windows build $env:GITHUB_SHA" `
@@ -153,8 +170,8 @@ jobs:
               --latest
             if ($LASTEXITCODE -ne 0) { throw 'Could not create the latest iNOW release.' }
           } else {
-            gh release upload $env:RELEASE_TAG $asset --repo $env:GITHUB_REPOSITORY --clobber
-            if ($LASTEXITCODE -ne 0) { throw 'Could not replace iNOW.exe on the existing release.' }
+            gh release upload $env:RELEASE_TAG $asset $atelierAsset --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Could not replace both executables on the existing release.' }
             gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY `
               --title "iNOW Windows build $env:GITHUB_SHA" `
               --notes "Automated Windows build from arena/640d4f46-inow at $env:GITHUB_SHA." `
@@ -180,11 +197,12 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
         shell: pwsh
         run: |
-          if (-not (Test-Path 'published_payload/iNOW.exe')) {
+          if (-not (Test-Path 'published_payload/iNOW.exe') -or -not (Test-Path 'published_payload/iNOW-Atelier.exe')) {
             Get-ChildItem -Recurse published_payload | Format-Table FullName, Length
-            throw 'The selected successful build artifact does not contain iNOW.exe at its root.'
+            throw 'The selected successful build artifact must contain both iNOW.exe and iNOW-Atelier.exe at its root.'
           }
           Get-FileHash 'published_payload/iNOW.exe' -Algorithm SHA256 | Format-List
+          Get-FileHash 'published_payload/iNOW-Atelier.exe' -Algorithm SHA256 | Format-List
 
       - name: Publish raw executable as a GitHub release
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
@@ -198,9 +216,9 @@ jobs:
             gh release create $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY `
               --target $env:GITHUB_SHA `
               --title "iNOW Windows build $env:RELEASE_TAG" `
-              --notes 'Raw iNOW.exe from the selected successful Windows Release artifact.'
+              --notes 'Raw iNOW.exe (ZNOW Edition) and iNOW-Atelier.exe from the selected successful Windows Release artifact.'
             if ($LASTEXITCODE -ne 0) { throw 'Could not create the GitHub release.' }
           }
-          gh release upload $env:RELEASE_TAG 'published_payload/iNOW.exe' `
+          gh release upload $env:RELEASE_TAG 'published_payload/iNOW.exe' 'published_payload/iNOW-Atelier.exe' `
             --repo $env:GITHUB_REPOSITORY --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'Could not upload the raw executable to the GitHub release.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not upload both raw executables to the GitHub release.' }

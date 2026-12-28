@@ -44,6 +44,9 @@ namespace SalsaNOW
             SteamDetach.RemoveSteamEnvironments();
             if (await BackupsApp.HandleCommandLineAsync(args)) return;
 
+#if ATELIER
+            await AtelierStartup.RunAsync();
+#else
             string appTitle = "iNOW customizations for ZNOW V" + CurrentVersion();
             Console.Title = "iNOW";
             for (int i = 0; i < args.Length; i++)
@@ -177,6 +180,7 @@ namespace SalsaNOW
             // This keeps the async entry point alive as well; the foreground hidden window is a
             // second process-lifetime anchor and pumps WM_QUERYENDSESSION for the final backup.
             try { await Task.Delay(Timeout.Infinite, cts.Token); } catch (TaskCanceledException) { }
+#endif
         }
 
         static async Task StartSteamAsync(string globalDirectory)

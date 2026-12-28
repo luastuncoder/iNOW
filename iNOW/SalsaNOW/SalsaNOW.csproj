@@ -122,6 +122,7 @@
     <Compile Include="InstallTasks\DesktopInstaller.cs" />
     <Compile Include="InstallTasks\DotNetInstaller.cs" />
     <Compile Include="InstallTasks\ShareXPortableSetup.cs" />
+    <Compile Include="AtelierStartup.cs" Condition="'$(AtelierBuild)' == 'true'" />
     <Compile Include="Models\SalsaModels.cs" />
     <Compile Include="Nvidia\NvidiaManager.cs" />
     <Compile Include="PersistTasks\AutoPersist.cs" />
@@ -138,7 +139,7 @@
   <ItemGroup>
     <None Include="App.config" />
     <None Include="packages.config" />
-    <EmbeddedResource Include="Updater\ZNOWUpdater.exe">
+    <EmbeddedResource Include="Updater\ZNOWUpdater.exe" Condition="'$(AtelierBuild)' != 'true'">
       <LogicalName>SalsaNOW.ZNOWUpdater.exe</LogicalName>
     </EmbeddedResource>
   </ItemGroup>

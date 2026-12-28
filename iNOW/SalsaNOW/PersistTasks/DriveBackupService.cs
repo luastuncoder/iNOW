@@ -379,6 +379,23 @@ namespace SalsaNOW
             {
                 @"I:\Apps\SalsaNOW\Waterfox\waterfox.exe"
             };
+#if ATELIER
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            paths.InsertRange(0, new[]
+            {
+                Path.Combine(localAppData, "Waterfox", "waterfox.exe"),
+                Path.Combine(localAppData, "Programs", "Waterfox", "waterfox.exe"),
+                @"I:\Apps\Waterfox\waterfox.exe"
+            });
+            try
+            {
+                string apps = @"I:\Apps";
+                if (Directory.Exists(apps))
+                    foreach (string appDirectory in Directory.GetDirectories(apps))
+                        paths.Insert(0, Path.Combine(appDirectory, "Waterfox", "waterfox.exe"));
+            }
+            catch (Exception ex) { SalsaLogger.Warn("Could not inspect I:\\Apps for Waterfox: " + ex.Message); }
+#endif
             try
             {
                 string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
