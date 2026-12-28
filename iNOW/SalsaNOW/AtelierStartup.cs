@@ -284,7 +284,6 @@ namespace SalsaNOW
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "iNOW");
         }
 
-        private const int SwHide = 0;
         [DllImport("kernel32.dll")]
         private static extern IntPtr GetConsoleWindow();
         [DllImport("user32.dll")]
